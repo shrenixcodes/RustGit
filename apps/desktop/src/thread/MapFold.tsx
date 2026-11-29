@@ -34,12 +34,27 @@ export function splitRemoteRef(shortName: string, remotes: readonly Remote[]): {
   return branch === "" || branch === "HEAD" ? null : { remote: match.name, branch };
 }
 
+function defaultLocalName(remoteShortName: string, remotes: readonly Remote[]): string {
+  const split = splitRemoteRef(remoteShortName, remotes);
+  if (split !== null) return split.branch;
+  const slash: number = remoteShortName.indexOf("/");
+  return slash === -1 ? remoteShortName : remoteShortName.slice(slash + 1);
+}
+
+const DIRTY_SWITCH_BODY =
+  "You have uncommitted changes. Git carries them over when they do not conflict with the other branch; if they would be overwritten, nothing changes and the files are listed.";
+
 interface Pending {
   request: BranchRequest | { kind: "delete_remote"; remote: string; branch: string };
   title: string;
   body: string;
   label: string;
   destructive: boolean;
+}
+
+interface RemoteConflict {
+  remoteRef: string;
+  localName: string;
 }
 
 /**
@@ -57,10 +72,15 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
   const [lastRequest, setLastRequest] = useState<BranchRequest | null>(null);
   const [tracking, setTracking] = useState<string | null>(null);
   const [trackTarget, setTrackTarget] = useState<string>("");
+  const [remoteConflict, setRemoteConflict] = useState<RemoteConflict | null>(null);
   const remotesQuery = useRemotes(repositoryId);
   const remoteList: Remote[] = remotesQuery.data ?? [];
   const allRefs = useRefs(repositoryId);
-  const remoteRefNames: string[] = (allRefs.data?.refs ?? [])
+  const allRefEntries: RefEntry[] = allRefs.data?.refs ?? [];
+  const localRefNames: Set<string> = new Set(
+    allRefEntries.filter((entry) => entry.kind === "local").map((entry) => entry.shortName),
+  );
+  const remoteRefNames: string[] = allRefEntries
     .filter((entry) => entry.kind === "remote" && !entry.shortName.endsWith("/HEAD"))
     .map((entry) => entry.shortName);
   const network = networkActions(repositoryId);
@@ -75,6 +95,7 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
 
   const run = (request: BranchRequest): void => {
     setOutcome(null);
+    setRemoteConflict(null);
     setLastRequest(request);
     operation.mutate(request, {
       onSuccess: (result) => {
@@ -85,6 +106,31 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
       },
       onSettled: () => setPending(null),
     });
+  };
+
+  const confirmCheckout = (request: BranchRequest, title: string, label: string): void => {
+    if (dirty) {
+      setPending({
+        request,
+        title,
+        body: DIRTY_SWITCH_BODY,
+        label,
+        destructive: false,
+      });
+    } else {
+      run(request);
+    }
+  };
+
+  const checkoutRemote = (remoteRef: string): void => {
+    const localName: string = defaultLocalName(remoteRef, remoteList);
+    if (localRefNames.has(localName)) {
+      operation.reset();
+      setOutcome(null);
+      setRemoteConflict({ remoteRef, localName });
+      return;
+    }
+    confirmCheckout({ kind: "checkout", name: remoteRef }, `Switch to ${remoteRef}?`, "Switch");
   };
 
   const submitName = (event: FormEvent): void => {
@@ -110,17 +156,7 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
                 <Button
                   variant="ghost"
                   disabled={operation.isPending}
-                  onClick={() =>
-                    dirty
-                      ? setPending({
-                          request: { kind: "checkout", name: ref.shortName },
-                          title: `Switch to ${ref.shortName}?`,
-                          body: "You have uncommitted changes. Git carries them over when they do not conflict with the other branch; if they would be overwritten, nothing changes and the files are listed.",
-                          label: "Switch",
-                          destructive: false,
-                        })
-                      : run({ kind: "checkout", name: ref.shortName })
-                  }
+                  onClick={() => confirmCheckout({ kind: "checkout", name: ref.shortName }, `Switch to ${ref.shortName}?`, "Switch")}
                 >
                   Switch
                 </Button>
@@ -217,7 +253,7 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
 
         {remotes.map((ref) => (
           <BranchLine key={ref.fullName} entry={ref} current={false}>
-            <Button variant="ghost" disabled={operation.isPending} onClick={() => run({ kind: "checkout", name: ref.shortName })}>
+            <Button variant="ghost" disabled={operation.isPending} onClick={() => checkoutRemote(ref.shortName)}>
               Check out as a local branch
             </Button>
             {currentBranch !== null && (
@@ -342,10 +378,32 @@ export function MapFold({ repositoryId, oid, refs, currentBranch, dirty, height,
           )}
         </div>
 
+        {remoteConflict !== null && operation.error === null && (
+          <ExistingBranchPrompt
+            localName={remoteConflict.localName}
+            remoteRef={remoteConflict.remoteRef}
+            currentBranch={currentBranch}
+            busy={operation.isPending}
+            onSwitchExisting={(name) => confirmCheckout({ kind: "checkout", name }, `Switch to ${name}?`, "Switch")}
+            onCreateNew={(name, startPoint) =>
+              confirmCheckout({ kind: "create", name, startPoint, checkout: true }, `Create and switch to ${name}?`, "Create and switch")
+            }
+            onCancel={() => setRemoteConflict(null)}
+          />
+        )}
+
         {operation.error !== null && (
           <OperationError
             error={operation.error}
             request={lastRequest}
+            remotes={remoteList}
+            currentBranch={currentBranch}
+            busy={operation.isPending}
+            onSwitchExisting={(name) => confirmCheckout({ kind: "checkout", name }, `Switch to ${name}?`, "Switch")}
+            onCreateNew={(name, startPoint) =>
+              confirmCheckout({ kind: "create", name, startPoint, checkout: true }, `Create and switch to ${name}?`, "Create and switch")
+            }
+            onCancel={() => operation.reset()}
             onForceDelete={(name) =>
               setPending({
                 request: { kind: "delete", name, force: true },
@@ -406,13 +464,97 @@ function BranchLine({ entry, current, children }: { entry: RefEntry; current: bo
   );
 }
 
+function ExistingBranchPrompt({
+  localName,
+  remoteRef,
+  currentBranch,
+  busy,
+  onSwitchExisting,
+  onCreateNew,
+  onCancel,
+}: {
+  localName: string;
+  remoteRef: string | null;
+  currentBranch: string | null;
+  busy: boolean;
+  onSwitchExisting: (name: string) => void;
+  onCreateNew: (name: string, startPoint: string) => void;
+  onCancel?: () => void;
+}) {
+  const [branchName, setBranchName] = useState<string>("");
+  const canSwitch: boolean = localName !== currentBranch;
+  const trimmed: string = branchName.trim();
+
+  return (
+    <div role="alert" className="border-l-2 border-warning py-1.5 pl-3 text-sm space-y-2">
+      <p className="text-fg">
+        A local branch named <span className="font-mono">{localName}</span> already exists.
+        {!canSwitch && " You are already on it."}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        {canSwitch && (
+          <Button variant="secondary" disabled={busy} onClick={() => onSwitchExisting(localName)}>
+            Switch to your existing branch instead
+          </Button>
+        )}
+        {remoteRef !== null && (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (trimmed === "" || busy) return;
+              onCreateNew(trimmed, remoteRef);
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <label className="flex items-center border-b border-border focus-within:border-accent">
+              <span className="sr-only">New local branch name</span>
+              <input
+                value={branchName}
+                onChange={(event) => setBranchName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && onCancel !== undefined) {
+                    event.stopPropagation();
+                    onCancel();
+                  }
+                }}
+                placeholder={`${localName}-2`}
+                className="h-7 w-48 bg-transparent font-mono text-xs outline-none"
+              />
+            </label>
+            <Button type="submit" variant="primary" disabled={trimmed === "" || busy}>
+              Create and switch
+            </Button>
+          </form>
+        )}
+        {onCancel !== undefined && (
+          <Button variant="ghost" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function OperationError({
   error,
   request,
+  remotes,
+  currentBranch,
+  busy,
+  onSwitchExisting,
+  onCreateNew,
+  onCancel,
   onForceDelete,
 }: {
   error: IpcError;
   request: BranchRequest | null;
+  remotes: readonly Remote[];
+  currentBranch: string | null;
+  busy: boolean;
+  onSwitchExisting: (name: string) => void;
+  onCreateNew: (name: string, startPoint: string) => void;
+  onCancel: () => void;
   onForceDelete: (name: string) => void;
 }) {
   if (error.kind === "would_overwrite_changes") {
@@ -423,6 +565,21 @@ function OperationError({
         {paths.length > 0 && <p className="mt-1 font-mono text-xs text-fg-secondary">{paths.join("\n")}</p>}
         <p className="mt-1 text-xs text-fg-muted">Commit or discard those changes at the loose end, then switch.</p>
       </div>
+    );
+  }
+  if (error.kind === "branch_exists" && (request?.kind === "checkout" || request?.kind === "create")) {
+    const localName: string = request.kind === "checkout" ? defaultLocalName(request.name, remotes) : request.name;
+    const remoteRef: string | null = request.kind === "checkout" ? request.name : request.startPoint;
+    return (
+      <ExistingBranchPrompt
+        localName={localName}
+        remoteRef={remoteRef}
+        currentBranch={currentBranch}
+        busy={busy}
+        onSwitchExisting={onSwitchExisting}
+        onCreateNew={onCreateNew}
+        onCancel={onCancel}
+      />
     );
   }
   if (error.kind === "branch_not_fully_merged" && request?.kind === "delete") {

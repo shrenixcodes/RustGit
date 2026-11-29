@@ -48,6 +48,7 @@ let files: FileStatus[];
 let branchError: unknown;
 let stagedDiffError: unknown;
 let commitContextOverride: CommitContext | null;
+let refsOverride: RefList | null;
 
 beforeEach(() => {
   localStorage.clear();
@@ -59,6 +60,7 @@ beforeEach(() => {
   branchError = null;
   stagedDiffError = null;
   commitContextOverride = null;
+  refsOverride = null;
   let context: CommitContext = { authorName: "Ada", authorEmail: "ada@example.invalid", signing: "off", head: { oid: OID("aa11"), summary: "Merge feature", message: "Merge feature\n", onUpstream: null }, inProgress: "none" };
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     const status: StatusSnapshot = { branch: { head: "main", oid: OID("aa11"), upstream: null, ahead: 0, behind: 0 }, files, inProgress: "none" };
@@ -69,7 +71,9 @@ beforeEach(() => {
       case "apply_hunk":
         return status;
       case "list_refs":
-        return refs;
+        return refsOverride ?? refs;
+      case "list_remotes":
+        return [{ name: "origin", url: "https://example.invalid/repo.git", pushUrl: null }];
       case "log_page":
         if (args.search !== null) return { commits: history.filter((c) => c.summary.toLowerCase().includes(String((args.search as { text: string }).text).toLowerCase())), hasMore: false };
         return args.skip === 0 ? { commits: history, hasMore: false } : { commits: [], hasMore: false };
@@ -92,10 +96,15 @@ beforeEach(() => {
         return details;
       }
       case "checkout_branch":
+      case "create_branch":
       case "delete_branch":
       case "merge_branch":
         if (branchError !== null) throw branchError;
-        return command === "merge_branch" ? { outcome: "fast_forward", conflicted: [], status } : command === "delete_branch" ? refs : status;
+        return command === "merge_branch"
+          ? { outcome: "fast_forward", conflicted: [], status }
+          : command === "delete_branch" || command === "create_branch"
+            ? (refsOverride ?? refs)
+            : status;
       default:
         throw { kind: "internal", message: command };
     }
@@ -369,5 +378,87 @@ describe("the map", () => {
     await userEvent.click(await within(fold).findByRole("button", { name: "Delete anyway…" }));
     await userEvent.click(within(await screen.findByRole("dialog", { name: /unmerged commits/ })).getByRole("button", { name: "Delete anyway" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("delete_branch", { id: 1, name: "feature", force: true }));
+  });
+
+  it("warns about uncommitted changes before checking out a remote branch", async () => {
+    refsOverride = {
+      head: { kind: "branch", name: "main" },
+      refs: [
+        ...refs.refs,
+        ref("refs/remotes/origin/topic", "origin/topic", "remote", OID("cc33")),
+      ],
+    };
+    useWorkspace.setState({ unfolded: mapNode(OID("cc33")) });
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const fold: HTMLElement = await screen.findByRole("group", { name: /unfolded/ });
+    await userEvent.click(within(fold).getByRole("button", { name: "Check out as a local branch" }));
+    const dialog: HTMLElement = await screen.findByRole("dialog", { name: "Switch to origin/topic?" });
+    expect(dialog.textContent).toContain("You have uncommitted changes");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Switch" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("checkout_branch", { id: 1, name: "origin/topic", mode: "keep_changes" }),
+    );
+  });
+
+  it("offers switching to the existing local branch or choosing a new name when checking out a remote branch", async () => {
+    refsOverride = {
+      head: { kind: "branch", name: "main" },
+      refs: [
+        ...refs.refs,
+        ref("refs/remotes/origin/feature", "origin/feature", "remote", OID("cc33")),
+      ],
+    };
+    useWorkspace.setState({ unfolded: mapNode(OID("cc33")) });
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const fold: HTMLElement = await screen.findByRole("group", { name: /unfolded/ });
+    await userEvent.click(within(fold).getByRole("button", { name: "Check out as a local branch" }));
+
+    const alert: HTMLElement = await within(fold).findByRole("alert");
+    expect(alert.textContent).toContain("A local branch named feature already exists");
+    await userEvent.click(within(alert).getByRole("button", { name: "Switch to your existing branch instead" }));
+    const dialog: HTMLElement = await screen.findByRole("dialog", { name: "Switch to feature?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Switch" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("checkout_branch", { id: 1, name: "feature", mode: "keep_changes" }),
+    );
+
+    await userEvent.click(within(fold).getByRole("button", { name: "Check out as a local branch" }));
+    const retryAlert: HTMLElement = await within(fold).findByRole("alert");
+    await userEvent.type(within(retryAlert).getByLabelText("New local branch name"), "feature-copy");
+    await userEvent.click(within(retryAlert).getByRole("button", { name: "Create and switch" }));
+    const createDialog: HTMLElement = await screen.findByRole("dialog", { name: "Create and switch to feature-copy?" });
+    await userEvent.click(within(createDialog).getByRole("button", { name: "Create and switch" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("create_branch", {
+        id: 1,
+        name: "feature-copy",
+        startPoint: "origin/feature",
+        checkout: true,
+      }),
+    );
+  });
+
+  it("recovers from a backend branch_exists error on remote branch checkout", async () => {
+    files = [];
+    refsOverride = {
+      head: { kind: "branch", name: "main" },
+      refs: [
+        ref("refs/heads/main", "main", "local", OID("aa11")),
+        ref("refs/remotes/origin/topic", "origin/topic", "remote", OID("cc33")),
+      ],
+    };
+    branchError = { kind: "branch_exists", message: "A branch named 'topic' already exists." };
+    useWorkspace.setState({ unfolded: mapNode(OID("cc33")) });
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const fold: HTMLElement = await screen.findByRole("group", { name: /unfolded/ });
+    await userEvent.click(within(fold).getByRole("button", { name: "Check out as a local branch" }));
+
+    const alert: HTMLElement = await within(fold).findByRole("alert");
+    expect(alert.textContent).toContain("A local branch named topic already exists");
+    branchError = null;
+    await userEvent.click(within(alert).getByRole("button", { name: "Switch to your existing branch instead" }));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("checkout_branch", { id: 1, name: "topic", mode: "keep_changes" }),
+    );
   });
 });

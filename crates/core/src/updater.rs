@@ -363,9 +363,9 @@ fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
     #[cfg(target_os = "linux")]
     {
         let _ = path;
-        return Err(UpdaterError::Untrusted(
+        Err(UpdaterError::Untrusted(
             "on Linux, install updates from the release page".to_owned(),
-        ));
+        ))
     }
     #[cfg(not(target_os = "linux"))]
     Ok(())

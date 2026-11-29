@@ -7,7 +7,8 @@ A lightweight, fast, cross-platform Git desktop client built with Rust, Tauri 2,
 > **Status: 0.4.69.** Installers for Windows, macOS, and Linux are available on the
 > [releases page](https://github.com/shrenixcodes/RustGit/releases) (currently unsigned,
 > so OS Gatekeeper/SmartScreen warnings appear on first launch). RustGit also checks
-> GitHub Releases for newer versions and can download and run the installer in-app.
+> GitHub Releases for newer versions. On Windows and macOS, RustGit prepares the
+> installer and closes; on Linux, install updates from the release page.
 
 ## Features
 

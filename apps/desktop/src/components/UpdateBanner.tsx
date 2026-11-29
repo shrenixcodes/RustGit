@@ -1,21 +1,23 @@
 import { useState } from "react";
 import { Button } from "./Button";
-import { ipc } from "../services/ipc";
-import { useInstallUpdate, useUpdateCheck } from "../services/queries";
+import { ipc, toIpcError } from "../services/ipc";
+import { useUpdateCheck } from "../services/queries";
+import { useInstallUpdate } from "../services/updateInstall";
 
 export function UpdateBanner() {
   const updateCheck = useUpdateCheck();
   const installUpdate = useInstallUpdate();
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const data = updateCheck.data;
-  if (!data || !data.hasUpdate || dismissedVersion === data.latestVersion) {
+  if (!data || !data.hasUpdate || (dismissedVersion === data.latestVersion && !installUpdate.isPending && !installUpdate.isSuccess)) {
     return null;
   }
 
   const handleInstall = () => {
     if (data.downloadUrl && data.assetName) {
-      installUpdate.mutate({
+      installUpdate.install({
         downloadUrl: data.downloadUrl,
         assetName: data.assetName,
         assetDigest: data.assetDigest,
@@ -35,25 +37,31 @@ export function UpdateBanner() {
           <strong className="font-semibold text-fg">RustGit {data.latestVersion}</strong> is available (current: {data.currentVersion}).
         </span>
         {installUpdate.isError && (
-          <span className="text-danger ml-2">Failed to install: {installUpdate.error.message}</span>
+          <span className="text-danger ml-2">Failed to install: {installUpdate.error?.message}</span>
         )}
+        {releaseError !== null && <span role="alert" className="text-danger ml-2">{releaseError}</span>}
+        {installUpdate.isSuccess && <span role="status">Installer is ready. RustGit will now close.</span>}
       </div>
 
       <div className="flex items-center gap-2">
-        {data.downloadUrl !== null ? (
-          <Button variant="primary" onClick={handleInstall} disabled={installUpdate.isPending}>
-            {installUpdate.isPending ? "Downloading & Installing…" : "Install update"}
+        {data.downloadUrl !== null && data.assetName !== null ? (
+          <Button variant="primary" onClick={handleInstall} disabled={installUpdate.isPending || installUpdate.isSuccess}>
+            {installUpdate.isSuccess ? "Closing…" : installUpdate.isPending ? "Preparing installer…" : "Install update"}
           </Button>
         ) : (
-          // The release has no installer for this platform: offer its page instead.
+          // Offer the release page when this platform needs a manual install.
           data.releaseUrl !== null && (
-            <Button variant="primary" onClick={() => void ipc.openGithubPage(data.releaseUrl as string)}>
+            <Button variant="primary" disabled={installUpdate.isPending || installUpdate.isSuccess} onClick={() => {
+              setReleaseError(null);
+              void ipc.openGithubPage(data.releaseUrl as string).catch((error: unknown) => setReleaseError(toIpcError(error).message));
+            }}>
               View release
             </Button>
           )
         )}
         <button
           type="button"
+          disabled={installUpdate.isPending || installUpdate.isSuccess}
           onClick={() => setDismissedVersion(data.latestVersion)}
           className="text-fg-muted hover:text-fg px-2 py-1 text-xs"
           title="Dismiss notification"

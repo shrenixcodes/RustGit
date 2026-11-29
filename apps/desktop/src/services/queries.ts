@@ -598,17 +598,3 @@ export function useUpdateCheck(): UseQueryResult<UpdateCheckResult, IpcError> {
     refetchOnWindowFocus: false,
   });
 }
-
-/** Installs a downloaded GitHub release update. */
-export function useInstallUpdate(): UseMutationResult<void, IpcError, { downloadUrl: string; assetName: string; assetDigest: string | null }> {
-  return useMutation({
-    mutationFn: ({ downloadUrl, assetName, assetDigest }) => ipc.installUpdate(downloadUrl, assetName, assetDigest),
-    meta: {
-      operation: "Install update",
-      describe: (variables: unknown) => {
-        const v = variables as { assetName: string };
-        return `Installing update (${v.assetName})`;
-      },
-    },
-  });
-}

@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use rustgit_git_engine::GitExecutor;
 use serde::Serialize;
@@ -101,13 +103,34 @@ pub fn open_github_page(url: String) -> CommandResult<()> {
 
 #[tauri::command]
 pub async fn install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     download_url: String,
     asset_name: String,
     asset_digest: Option<String>,
 ) -> CommandResult<()> {
-    blocking(move || {
+    if state
+        .update_installing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(CommandError::new(
+            ErrorKind::OperationInProgress,
+            "an update is already being installed",
+        ));
+    }
+    let result = blocking(move || {
         apply_update(&download_url, &asset_name, asset_digest.as_deref())
             .map_err(|e| CommandError::new(ErrorKind::Internal, e.to_string()))
     })
-    .await
+    .await;
+    if result.is_err() {
+        state.update_installing.store(false, Ordering::Release);
+        return result;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        app.exit(0);
+    });
+    Ok(())
 }

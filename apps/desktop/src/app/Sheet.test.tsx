@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invokeM
 const { Sheet } = await import("./Sheet");
 const { renderWithClient } = await import("../test/renderWithClient");
 const { useUi } = await import("../stores/ui");
+const { UpdateInstallProvider } = await import("../services/updateInstall");
 
 afterEach(() => {
   cleanup();
@@ -18,7 +19,7 @@ afterEach(() => {
 describe("the sheet", () => {
   it("keeps its dialog open while switching tabs", () => {
     act(() => useUi.getState().setSheet("settings"));
-    renderWithClient(<Sheet />);
+    renderWithClient(<UpdateInstallProvider><Sheet /></UpdateInstallProvider>);
     const dialog = screen.getByRole("dialog", { hidden: true }) as HTMLDialogElement;
     const close = vi.fn();
     dialog.close = close;
@@ -29,7 +30,7 @@ describe("the sheet", () => {
 
   it("closes when the backdrop is clicked, not when a click starts inside", () => {
     act(() => useUi.getState().setSheet("settings"));
-    renderWithClient(<Sheet />);
+    renderWithClient(<UpdateInstallProvider><Sheet /></UpdateInstallProvider>);
     const dialog = screen.getByRole("dialog", { hidden: true });
     const tab = screen.getByRole("button", { name: "Shortcuts", hidden: true });
     fireEvent.pointerDown(tab);

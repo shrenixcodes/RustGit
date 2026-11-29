@@ -22,7 +22,7 @@ pub enum UpdaterError {
     Untrusted(String),
 }
 
-/// Installer file types the updater will run, matching `pick_asset_for_platform`.
+/// Recognized release asset extensions; platform-specific checks run before download.
 const INSTALLER_EXTENSIONS: [&str; 5] = [".exe", ".msi", ".dmg", ".AppImage", ".deb"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -126,18 +126,20 @@ pub fn check_for_update(
 }
 
 fn pick_asset_for_platform(assets: &[GitHubReleaseAsset]) -> Option<&GitHubReleaseAsset> {
-    if cfg!(target_os = "windows") {
-        assets
+    pick_asset_for_os(assets, std::env::consts::OS)
+}
+
+fn pick_asset_for_os<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    os: &str,
+) -> Option<&'a GitHubReleaseAsset> {
+    match os {
+        "windows" => assets
             .iter()
             .find(|a| a.name.ends_with(".exe"))
-            .or_else(|| assets.iter().find(|a| a.name.ends_with(".msi")))
-    } else if cfg!(target_os = "macos") {
-        assets.iter().find(|a| a.name.ends_with(".dmg"))
-    } else {
-        assets
-            .iter()
-            .find(|a| a.name.ends_with(".AppImage"))
-            .or_else(|| assets.iter().find(|a| a.name.ends_with(".deb")))
+            .or_else(|| assets.iter().find(|a| a.name.ends_with(".msi"))),
+        "macos" => assets.iter().find(|a| a.name.ends_with(".dmg")),
+        _ => None,
     }
 }
 
@@ -199,14 +201,24 @@ pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
     }
 }
 
-/// Downloads this project's installer into a private temp folder, verifies
-/// it against the published checksum when there is one, and runs it.
+/// Downloads this project's installer to a temp folder, verifies it against
+/// the published checksum when there is one, and starts the installer handoff.
 pub fn apply_update(
     download_url: &str,
     file_name: &str,
     digest: Option<&str>,
 ) -> Result<(), UpdaterError> {
+    if cfg!(target_os = "linux") {
+        return Err(UpdaterError::Untrusted(
+            "on Linux, install updates from the release page".to_owned(),
+        ));
+    }
     validate_update_source(DEFAULT_REPOSITORY, download_url, file_name)?;
+    if !supports_automatic_install(file_name) {
+        return Err(UpdaterError::Untrusted(
+            "this installer is not supported on this platform".to_owned(),
+        ));
+    }
     let response = ureq::get(download_url)
         .call()
         .map_err(|e| UpdaterError::Download(e.to_string()))?;
@@ -229,10 +241,41 @@ pub fn apply_update(
     Ok(())
 }
 
+fn supports_automatic_install(file_name: &str) -> bool {
+    (cfg!(target_os = "windows") && (file_name.ends_with(".exe") || file_name.ends_with(".msi")))
+        || (cfg!(target_os = "macos") && file_name.ends_with(".dmg"))
+}
+
 fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(path)
+        use std::os::windows::process::CommandExt;
+
+        // Keep the installer from replacing files until this process has exited.
+        // Values are passed through the environment, never interpolated as code.
+        const SCRIPT: &str = r#"Wait-Process -Id ([int]$env:RUSTGIT_UPDATE_PARENT) -ErrorAction SilentlyContinue; if ($env:RUSTGIT_UPDATE_MSI -eq '1') { Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList @('/i', ('"' + $env:RUSTGIT_UPDATE_FILE + '"')) } else { Start-Process -FilePath $env:RUSTGIT_UPDATE_FILE }"#;
+        let powershell = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                UpdaterError::Launch("Windows system directory is unavailable".to_owned())
+            })?
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        std::process::Command::new(powershell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("RUSTGIT_UPDATE_PARENT", std::process::id().to_string())
+            .env("RUSTGIT_UPDATE_FILE", path)
+            .env(
+                "RUSTGIT_UPDATE_MSI",
+                if path.extension().is_some_and(|ext| ext == "msi") {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .creation_flags(0x08000000)
             .spawn()
             .map_err(|e| UpdaterError::Launch(e.to_string()))?;
     }
@@ -245,19 +288,12 @@ fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
     }
     #[cfg(target_os = "linux")]
     {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(metadata) = std::fs::metadata(path) {
-                let mut perms = metadata.permissions();
-                perms.set_mode(0o755);
-                let _ = std::fs::set_permissions(path, perms);
-            }
-        }
-        std::process::Command::new(path)
-            .spawn()
-            .map_err(|e| UpdaterError::Launch(e.to_string()))?;
+        let _ = path;
+        return Err(UpdaterError::Untrusted(
+            "on Linux, install updates from the release page".to_owned(),
+        ));
     }
+    #[cfg(not(target_os = "linux"))]
     Ok(())
 }
 
@@ -324,6 +360,65 @@ mod tests {
         assert!(verify_digest(b"hello", digest).is_ok());
         assert!(verify_digest(b"hello!", digest).is_err());
         assert!(verify_digest(b"hello", "md5:abc").is_err());
+    }
+
+    #[test]
+    fn linux_releases_are_installed_manually() {
+        let assets = vec![
+            GitHubReleaseAsset {
+                name: "RustGit.AppImage".to_owned(),
+                browser_download_url: String::new(),
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: "RustGit.deb".to_owned(),
+                browser_download_url: String::new(),
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: "RustGit.exe".to_owned(),
+                browser_download_url: String::new(),
+                digest: None,
+            },
+            GitHubReleaseAsset {
+                name: "RustGit.dmg".to_owned(),
+                browser_download_url: String::new(),
+                digest: None,
+            },
+        ];
+        assert!(pick_asset_for_os(&assets, "linux").is_none());
+        assert_eq!(
+            pick_asset_for_os(&assets, "windows").map(|asset| asset.name.as_str()),
+            Some("RustGit.exe")
+        );
+        assert_eq!(
+            pick_asset_for_os(&assets, "macos").map(|asset| asset.name.as_str()),
+            Some("RustGit.dmg")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_install_command_rejects_packages_before_downloading() {
+        let error = apply_update(
+            "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.deb",
+            "RustGit.deb",
+            None,
+        )
+        .expect_err("Linux uses the release page");
+        assert!(error.to_string().contains("release page"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_install_command_rejects_linux_packages_before_downloading() {
+        let error = apply_update(
+            "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.AppImage",
+            "RustGit.AppImage",
+            None,
+        )
+        .expect_err("Linux packages are not Windows installers");
+        assert!(error.to_string().contains("not supported"));
     }
 
     #[test]

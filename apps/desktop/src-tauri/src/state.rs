@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rustgit_git_engine::GitExecutor;
 
@@ -18,6 +19,7 @@ pub struct AppState {
     pub watchers: RepositoryWatchers,
     pub prompts: Arc<PendingPrompts>,
     pub github: Arc<GithubState>,
+    pub update_installing: AtomicBool,
 }
 
 impl AppState {
@@ -35,6 +37,7 @@ impl AppState {
             watchers: RepositoryWatchers::default(),
             prompts,
             github,
+            update_installing: AtomicBool::new(false),
         }
     }
 }

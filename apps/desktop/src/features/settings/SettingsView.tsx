@@ -5,8 +5,9 @@ import { Button } from "../../components/Button";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { PageHeader } from "../../components/PageHeader";
 import { SegmentedControl, type SegmentOption } from "../../components/SegmentedControl";
-import { ipc } from "../../services/ipc";
-import { useGitInfo, useInstallUpdate, useSetTheme, useSettings, useUpdateCheck } from "../../services/queries";
+import { ipc, toIpcError } from "../../services/ipc";
+import { useGitInfo, useSetTheme, useSettings, useUpdateCheck } from "../../services/queries";
+import { useInstallUpdate } from "../../services/updateInstall";
 import type { ThemePreference } from "../../services/types";
 import { usePreferences, type MotionPreference, type Personality } from "../../stores/preferences";
 import { GithubAccount } from "./GithubAccount";
@@ -44,6 +45,7 @@ export function SettingsView() {
   const autoFetch: boolean = usePreferences((state) => state.autoFetch);
   const setAutoFetch = usePreferences((state) => state.setAutoFetch);
   const [copiedExec, setCopiedExec] = useState(false);
+  const [releaseError, setReleaseError] = useState<string | null>(null);
 
   const copyExecPath = (path: string) => {
     void navigator.clipboard?.writeText(path).then(() => {
@@ -179,7 +181,7 @@ export function SettingsView() {
 
             <Setting
               label="Updates"
-              description="RustGit checks for official releases and can automatically update itself without leaving the app."
+              description="RustGit checks for official releases. Installers and release notes are available on GitHub."
             >
               <div className="space-y-3 text-xs">
                 <div className="flex items-center justify-between rounded-lg border border-border/70 bg-canvas/60 p-3">
@@ -189,7 +191,7 @@ export function SettingsView() {
                   </div>
                   <Button
                     variant="secondary"
-                    disabled={updateCheck.isFetching}
+                    disabled={updateCheck.isFetching || installUpdate.isPending || installUpdate.isSuccess}
                     onClick={() => void updateCheck.refetch()}
                     className="h-7 text-xs"
                   >
@@ -215,15 +217,17 @@ export function SettingsView() {
                       </div>
                     )}
                     {installUpdate.isError && (
-                      <p className="text-danger text-xs">{installUpdate.error.message}</p>
+                      <p className="text-danger text-xs">{installUpdate.error?.message}</p>
                     )}
-                    {updateCheck.data.downloadUrl !== null ? (
+                    {installUpdate.isSuccess && <p role="status">Installer is ready. RustGit will now close.</p>}
+                    {releaseError !== null && <p role="alert" className="text-danger text-xs">{releaseError}</p>}
+                    {updateCheck.data.downloadUrl !== null && updateCheck.data.assetName !== null ? (
                       <Button
                         variant="primary"
-                        disabled={installUpdate.isPending}
+                        disabled={installUpdate.isPending || installUpdate.isSuccess}
                         onClick={() => {
                           if (updateCheck.data?.downloadUrl && updateCheck.data?.assetName) {
-                            installUpdate.mutate({
+                            installUpdate.install({
                               downloadUrl: updateCheck.data.downloadUrl,
                               assetName: updateCheck.data.assetName,
                               assetDigest: updateCheck.data.assetDigest,
@@ -231,13 +235,16 @@ export function SettingsView() {
                           }
                         }}
                       >
-                        {installUpdate.isPending ? "Downloading & Installing…" : "Install update"}
+                        {installUpdate.isSuccess ? "Closing…" : installUpdate.isPending ? "Preparing installer…" : "Install update"}
                       </Button>
                     ) : (
                       <div className="space-y-2">
-                        <p className="text-2xs text-fg-muted">This release has no installer for your operating system yet.</p>
+                        <p className="text-2xs text-fg-muted">Install this update from its GitHub release page.</p>
                         {updateCheck.data.releaseUrl !== null && (
-                          <Button variant="secondary" onClick={() => void ipc.openGithubPage(updateCheck.data?.releaseUrl as string)}>
+                          <Button variant="secondary" disabled={installUpdate.isPending || installUpdate.isSuccess} onClick={() => {
+                            setReleaseError(null);
+                            void ipc.openGithubPage(updateCheck.data?.releaseUrl as string).catch((error: unknown) => setReleaseError(toIpcError(error).message));
+                          }}>
                             View release on GitHub
                           </Button>
                         )}

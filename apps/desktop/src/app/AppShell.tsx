@@ -13,6 +13,7 @@ import { CredentialPrompt } from "./CredentialPrompt";
 import { networkActions, useAutoFetch, useOperationEvents } from "../services/network";
 import { useRepositoryWatcher } from "../services/repositoryEvents";
 import { queryKeys, useOpenRepository, useRepositories, useRepositoryStatus } from "../services/queries";
+import { UpdateInstallProvider } from "../services/updateInstall";
 import type { RepositoryEntry } from "../services/types";
 import { usePreferences } from "../stores/preferences";
 import { useUi } from "../stores/ui";
@@ -37,18 +38,20 @@ export function AppShell() {
   useOperationEvents();
 
   return (
-    <div className="flex h-full flex-col bg-bg text-fg transition-[background-color,color,border-color] duration-200">
-      <Seal />
-      <UpdateBanner />
-      <main className="flex min-h-0 flex-1 flex-col">
-        {activeRepositoryId === null ? <RepositoriesView /> : <ThreadView key={activeRepositoryId} repositoryId={activeRepositoryId} />}
-      </main>
-      {activityOpen && <ActivityPanel />}
-      <OperationShelf />
-      <Sheet />
-      <CredentialPrompt />
-      {paletteOpen && <CommandPalette />}
-    </div>
+    <UpdateInstallProvider>
+      <div className="flex h-full flex-col bg-bg text-fg transition-[background-color,color,border-color] duration-200">
+        <Seal />
+        <UpdateBanner />
+        <main className="flex min-h-0 flex-1 flex-col">
+          {activeRepositoryId === null ? <RepositoriesView /> : <ThreadView key={activeRepositoryId} repositoryId={activeRepositoryId} />}
+        </main>
+        {activityOpen && <ActivityPanel />}
+        <OperationShelf />
+        <Sheet />
+        <CredentialPrompt />
+        {paletteOpen && <CommandPalette />}
+      </div>
+    </UpdateInstallProvider>
   );
 }
 

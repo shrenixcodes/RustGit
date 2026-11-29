@@ -551,3 +551,48 @@ fn log_cursor_walks_branched_history_without_duplicates_and_writes_commit_graph(
             .exists()
     );
 }
+
+#[test]
+fn log_cursor_pages_a_single_revision() {
+    let repo: TestRepo = TestRepo::new();
+    let mut oids: Vec<String> = Vec::new();
+    for index in 0..8 {
+        oids.push(repo.commit_file(
+            "f.txt",
+            &format!(
+                "{index}
+"
+            ),
+            &format!("c {index}"),
+        ));
+    }
+    let revisions: Option<Vec<String>> = Some(vec!["main".to_owned()]);
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor: Option<Vec<String>> = None;
+    loop {
+        let page = log_page(
+            &repo.git,
+            &repo.root(),
+            &LogQuery {
+                revisions: revisions.clone(),
+                skip: u32::try_from(seen.len()).expect("small"),
+                cursor: cursor.clone(),
+                ..query(3)
+            },
+        )
+        .expect("revision page");
+        seen.extend(page.commits.iter().map(|commit| commit.oid.clone()));
+        if !page.has_more {
+            break;
+        }
+        let next = page.next_cursor.expect("cursor for the next page");
+        assert!(
+            next.iter()
+                .all(|oid| oid.chars().all(|c| c.is_ascii_hexdigit())),
+            "cursor holds only commit ids: {next:?}"
+        );
+        cursor = Some(next);
+    }
+    oids.reverse();
+    assert_eq!(seen, oids);
+}

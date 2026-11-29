@@ -95,6 +95,7 @@ pub fn run() {
             commands::changes::apply_hunk,
             commands::changes::change_totals,
             commands::changes::commit_context,
+            commands::changes::set_commit_identity,
             commands::changes::create_commit,
             commands::changes::command_history,
             commands::history::log_page,

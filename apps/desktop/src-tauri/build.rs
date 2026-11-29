@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "apply_hunk",
     "change_totals",
     "commit_context",
+    "set_commit_identity",
     "create_commit",
     "command_history",
     "log_page",

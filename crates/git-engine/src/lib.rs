@@ -23,6 +23,7 @@ pub mod worktree;
 
 pub use commit::{
     CommitContext, CreatedCommit, HeadCommit, SigningMode, commit_context, create_commit,
+    set_commit_identity,
 };
 pub use compare::{Comparison, compare_file_diff, compare_revisions};
 pub use diff::{

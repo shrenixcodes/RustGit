@@ -286,6 +286,20 @@ export function useStagedTotals(repositoryId: number): UseQueryResult<ChangeTota
   });
 }
 
+export function useSetCommitIdentity(
+  repositoryId: number,
+): UseMutationResult<CommitContext, IpcError, { name: string; email: string }> {
+  const client: QueryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ name, email }: { name: string; email: string }) => ipc.setCommitIdentity(repositoryId, name, email),
+    meta: { operation: "Save Git identity" },
+    onSuccess: (context: CommitContext) => client.setQueryData(queryKeys.commitContext(repositoryId), context),
+    onError: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+    },
+  });
+}
+
 export function useCommitContext(repositoryId: number): UseQueryResult<CommitContext, IpcError> {
   return useQuery({ queryKey: queryKeys.commitContext(repositoryId), queryFn: () => ipc.commitContext(repositoryId) });
 }

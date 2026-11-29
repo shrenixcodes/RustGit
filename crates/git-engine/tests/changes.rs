@@ -6,8 +6,8 @@ use rustgit_git_engine::commit::SigningMode;
 use rustgit_git_engine::{
     ChangeKind, DiffFileStatus, DiffHunk, DiffLineKind, DiffRequest, DiffSide, FileDiff,
     FileStatus, GitError, HunkAction, HunkRequest, StatusSnapshot, apply_hunk, change_totals,
-    commit_context, create_commit, discard_paths, file_diff, read_status, stage_all, stage_paths,
-    unstage_all, unstage_paths,
+    commit_context, create_commit, discard_paths, file_diff, read_status, set_commit_identity,
+    stage_all, stage_paths, unstage_all, unstage_paths,
 };
 use support::TestRepo;
 
@@ -542,4 +542,37 @@ fn diff_of_a_rename_whose_old_name_was_reused() {
     // With old.txt still present Git reports new.txt as a new file.
     assert_eq!(diff.path, "new.txt");
     assert_eq!((diff.added, diff.deleted), (21, 0));
+}
+
+#[test]
+fn repository_identity_is_saved_used_for_commits_and_validated() {
+    let repo = TestRepo::new();
+    let context = set_commit_identity(
+        &repo.git,
+        &repo.root(),
+        "Example Author",
+        "author@example.test",
+    )
+    .expect("save identity");
+    assert_eq!(context.author_name.as_deref(), Some("Example Author"));
+    assert_eq!(context.author_email.as_deref(), Some("author@example.test"));
+    assert!(matches!(
+        set_commit_identity(&repo.git, &repo.root(), "Bad\nName", "a@example.test"),
+        Err(GitError::InvalidRequest(_))
+    ));
+    assert!(matches!(
+        set_commit_identity(&repo.git, &repo.root(), "Other", "  "),
+        Err(GitError::InvalidRequest(_))
+    ));
+    assert_eq!(
+        repo.git_ok(&["config", "--local", "user.name"]).trim(),
+        "Example Author"
+    );
+    repo.write("identity.txt", "content\n");
+    stage_all(&repo.git, &repo.root()).expect("stage");
+    create_commit(&repo.git, &repo.root(), "Identity test", false).expect("commit");
+    assert_eq!(
+        repo.git_ok(&["log", "-1", "--format=%an <%ae>"]).trim(),
+        "Example Author <author@example.test>"
+    );
 }

@@ -139,6 +139,7 @@ export const ipc = {
 
   // Commits (contract C-1).
   commitContext: (id: number): Promise<CommitContext> => call("commit_context", { id }),
+  setCommitIdentity: (id: number, name: string, email: string): Promise<CommitContext> => call("set_commit_identity", { id, name, email }),
   createCommit: (id: number, message: string, amend: boolean): Promise<CommitResult> =>
     call("create_commit", { id, message, amend }),
 

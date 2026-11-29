@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { CheckSquare, ChevronRight, FileCheck, MinusSquare, Search, Square } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { SegmentedControl, type SegmentOption } from "../components/SegmentedControl";
 import { useVirtualRows } from "../components/useVirtualRows";
-import { useFileDiffs, useStaging, type DiffRequest, type StagingRequest } from "../services/queries";
+import { useFileDiffs, useStaging, useSetCommitIdentity, type DiffRequest, type StagingRequest } from "../services/queries";
 import { ConflictResolver } from "./ConflictResolver";
 import { OperationBanner } from "./OperationBanner";
 import type { DiffHunk, FileDiff, FileStatus, StatusSnapshot, WorkingDiffSide } from "../services/types";
@@ -482,10 +482,7 @@ export function ReviewStream({
             </p>
           )}
           {composer.identityMissing && (
-            <p className="text-2xs text-danger font-medium bg-danger/10 border border-danger/20 p-2 rounded-lg">
-              No Git identity. Run <code className="font-mono">git config user.name</code> and{" "}
-              <code className="font-mono">git config user.email</code>, then return here.
-            </p>
+            <GitIdentityForm repositoryId={repositoryId} initialName={ctx?.authorName ?? ""} initialEmail={ctx?.authorEmail ?? ""} />
           )}
           {composer.merging && <p className="text-2xs text-warning font-medium bg-warning/10 border border-warning/20 p-2 rounded-lg">Completing a merge: the commit records both parents.</p>}
           {composer.mutation.error !== null && (
@@ -927,5 +924,47 @@ function FileRow({
         </button>
       )}
     </div>
+  );
+}
+
+function GitIdentityForm({ repositoryId, initialName, initialEmail }: { repositoryId: number; initialName: string; initialEmail: string }) {
+  const [name, setName] = useState(initialName);
+  const [email, setEmail] = useState(initialEmail);
+  const save = useSetCommitIdentity(repositoryId);
+  const valid = name.trim() !== "" && email.trim() !== "" && !/[\x00-\x1f\x7f]/.test(name + email);
+  const submit = (event: FormEvent): void => {
+    event.preventDefault();
+    if (!valid || save.isPending) return;
+    save.mutate({ name, email });
+  };
+  return (
+    <form onSubmit={submit} className="space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3">
+      <p className="text-xs">Set your Git identity for this repository to create commits.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-xs">
+          Your name
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Your name"
+            className="h-7 rounded border border-border bg-canvas px-2 py-1 text-fg"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          Email
+          <input
+            type="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="you@example.com"
+            className="h-7 rounded border border-border bg-canvas px-2 py-1 text-fg"
+          />
+        </label>
+        <Button type="submit" variant="primary" disabled={!valid || save.isPending} className="h-7 text-xs">
+          {save.isPending ? "Saving…" : "Save identity"}
+        </Button>
+      </div>
+      {save.error !== null && <ErrorNotice title="Could not save Git identity" error={save.error} />}
+    </form>
   );
 }

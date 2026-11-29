@@ -41,6 +41,7 @@
     "allow-create-commit",
     "allow-command-history",
     "allow-commit-context",
+    "allow-set-commit-identity",
     "allow-log-page",
     "allow-commit-details",
     "allow-commit-file-diff",

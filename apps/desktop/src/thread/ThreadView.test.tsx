@@ -47,6 +47,7 @@ function diff(side: "staged" | "unstaged", path: string): FileDiff {
 let files: FileStatus[];
 let branchError: unknown;
 let stagedDiffError: unknown;
+let commitContextOverride: CommitContext | null;
 
 beforeEach(() => {
   localStorage.clear();
@@ -57,7 +58,8 @@ beforeEach(() => {
   files = [file("src/lib.rs", "modified", "modified"), file("notes.md", null, "untracked")];
   branchError = null;
   stagedDiffError = null;
-  const context: CommitContext = { authorName: "Ada", authorEmail: "ada@example.invalid", signing: "off", head: { oid: OID("aa11"), summary: "Merge feature", message: "Merge feature\n", onUpstream: null }, inProgress: "none" };
+  commitContextOverride = null;
+  let context: CommitContext = { authorName: "Ada", authorEmail: "ada@example.invalid", signing: "off", head: { oid: OID("aa11"), summary: "Merge feature", message: "Merge feature\n", onUpstream: null }, inProgress: "none" };
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     const status: StatusSnapshot = { branch: { head: "main", oid: OID("aa11"), upstream: null, ahead: 0, behind: 0 }, files, inProgress: "none" };
     switch (command) {
@@ -77,6 +79,10 @@ beforeEach(() => {
       case "change_totals":
         return { files: [], added: 1, deleted: 1 };
       case "commit_context":
+        return commitContextOverride ?? context;
+      case "set_commit_identity":
+        context = { ...(commitContextOverride ?? context), authorName: String(args.name).trim(), authorEmail: String(args.email).trim() };
+        commitContextOverride = context;
         return context;
       case "create_commit":
         return { oid: OID("ff66"), summary: String(args.message).split("\n")[0], status };
@@ -212,6 +218,35 @@ describe("the thread", () => {
     await userEvent.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("create_commit", { id: 1, message: "Change x\n\nBecause y.", amend: false }));
     expect(await screen.findByText(`committed ${OID("ff66").slice(0, 7)}`)).toBeTruthy();
+  });
+
+  it("lets the user set their Git name and email in the app when identity is missing", async () => {
+    commitContextOverride = {
+      authorName: null,
+      authorEmail: null,
+      signing: "off",
+      head: { oid: OID("aa11"), summary: "Merge feature", message: "Merge feature\n", onUpstream: null },
+      inProgress: "none",
+    };
+    useWorkspace.setState({ unfolded: LOOSE_END });
+    renderWithClient(<ThreadView repositoryId={1} />);
+
+    const saveButton = await screen.findByRole("button", { name: "Save identity" });
+    expect((saveButton as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.type(screen.getByLabelText("Your name"), "Ada Lovelace");
+    await userEvent.type(screen.getByLabelText("Email"), "ada@example.test");
+    expect((saveButton as HTMLButtonElement).disabled).toBe(false);
+
+    await userEvent.click(saveButton);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("set_commit_identity", {
+        id: 1,
+        name: "Ada Lovelace",
+        email: "ada@example.test",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save identity" })).toBeNull());
+    expect(await screen.findByText(/Ada Lovelace <ada@example\.test>/)).toBeTruthy();
   });
 
   it("unfolds a commit in place and walks to its parent", async () => {

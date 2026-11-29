@@ -87,6 +87,30 @@ pub fn commit_context(git: &GitExecutor, root: &Path) -> GitResult<CommitContext
     })
 }
 
+/// Save an explicitly supplied identity in this repository's Git configuration.
+pub fn set_commit_identity(
+    git: &GitExecutor,
+    root: &Path,
+    name: &str,
+    email: &str,
+) -> GitResult<CommitContext> {
+    if name.chars().any(char::is_control) || email.chars().any(char::is_control) {
+        return Err(GitError::InvalidRequest(
+            "Name and email must contain no control characters.".to_owned(),
+        ));
+    }
+    let name = name.trim();
+    let email = email.trim();
+    if name.is_empty() || email.is_empty() {
+        return Err(GitError::InvalidRequest(
+            "Name and email must be nonempty and contain no control characters.".to_owned(),
+        ));
+    }
+    git.run(root, ["config", "--local", "user.name", name], None)?;
+    git.run(root, ["config", "--local", "user.email", email], None)?;
+    commit_context(git, root)
+}
+
 /// The commit HEAD points at, or `None` before the first commit.
 fn head_oid(git: &GitExecutor, root: &Path) -> GitResult<Option<String>> {
     let output: std::process::Output =

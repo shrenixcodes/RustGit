@@ -206,6 +206,19 @@ pub async fn commit_context(state: State<'_, AppState>, id: i64) -> CommandResul
 }
 
 #[tauri::command]
+pub async fn set_commit_identity(
+    state: State<'_, AppState>,
+    id: i64,
+    name: String,
+    email: String,
+) -> CommandResult<CommitContext> {
+    write(&state, id, move |git, root| {
+        rustgit_git_engine::set_commit_identity(git, root, &name, &email)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn create_commit(
     state: State<'_, AppState>,
     id: i64,

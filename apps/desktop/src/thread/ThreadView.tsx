@@ -193,13 +193,11 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
 
   const scrollToTop = (): void => {
     setFocus(LOOSE_END);
-    const reduced: boolean =
-      document.documentElement.dataset.motion === "reduce" ||
-      (document.documentElement.dataset.motion !== "full" &&
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches === true);
-    container.current?.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
-    container.current?.focus();
+    const element = container.current;
+    if (element !== null) {
+      element.scrollTop = 0;
+      element.focus({ preventScroll: true });
+    }
   };
 
   // After switching zoom, keep the same commit open when the other view shows
@@ -474,10 +472,9 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
           onClick={scrollToTop}
           aria-label="Back to loose end"
           title="Scroll back to the top (Loose end)"
-          className="rg-notice-anim absolute right-5 bottom-4 z-20 flex h-8 items-center gap-1.5 rounded-full border border-border/80 bg-elevated px-3 text-xs font-medium text-fg shadow-raised transition-[border-color,color,transform] duration-150 hover:border-accent hover:text-accent active:scale-95"
+          className="rg-notice-anim absolute right-5 bottom-4 z-20 flex size-8 items-center justify-center rounded-full border border-border/80 bg-elevated text-fg shadow-raised transition-[border-color,color,transform] duration-150 hover:border-accent hover:text-accent active:scale-95"
         >
           <ArrowUp aria-hidden className="size-3.5" />
-          <span>Loose end</span>
         </button>
       )}
     </div>

@@ -102,6 +102,37 @@ afterEach(() => {
 });
 
 describe("the thread", () => {
+  it("returns to the loose end even when it is already focused", async () => {
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const tree = await screen.findByRole("tree", { name: "Thread" });
+    tree.scrollTop = 600;
+    fireEvent.scroll(tree);
+
+    const button = screen.getByRole("button", { name: "Back to loose end" });
+    expect(button.textContent).toBe("");
+    await userEvent.click(button);
+
+    expect(tree.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(tree);
+    expect(useWorkspace.getState().focus).toBe(LOOSE_END);
+    fireEvent.scroll(tree);
+    expect(screen.queryByRole("button", { name: "Back to loose end" })).toBeNull();
+  });
+
+  it("returns to the loose end from a focused commit", async () => {
+    useWorkspace.setState({ focus: commitNode(OID("cc33")) });
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const tree = await screen.findByRole("tree", { name: "Thread" });
+    await waitFor(() => expect(within(tree).getAllByRole("treeitem").length).toBeGreaterThan(1));
+    tree.scrollTop = 600;
+    fireEvent.scroll(tree);
+    await userEvent.click(screen.getByRole("button", { name: "Back to loose end" }));
+
+    expect(tree.scrollTop).toBe(0);
+    expect(useWorkspace.getState().focus).toBe(LOOSE_END);
+    expect(document.activeElement).toBe(tree);
+  });
+
   it("starts with the loose end, then commits newest first, with the uncommitted link to HEAD", async () => {
     renderWithClient(<ThreadView repositoryId={1} />);
     const tree: HTMLElement = await screen.findByRole("tree", { name: "Thread" });

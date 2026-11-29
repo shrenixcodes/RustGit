@@ -610,3 +610,55 @@ fn untracked_directories_collapse_expand_and_discard() {
     discard_paths(&repo.git, &repo.root(), &paths(&["new_dir/"])).expect("discard dir");
     assert!(!repo.root().join("new_dir").exists());
 }
+
+#[test]
+fn untracked_folder_counts_leave_out_ignored_files() {
+    let repo = TestRepo::new();
+    repo.commit_file(
+        ".gitignore",
+        "node_modules/
+*.log
+",
+        "ignore",
+    );
+    repo.write(
+        "newpkg/index.js",
+        "x
+",
+    );
+    repo.write(
+        "newpkg/debug.log",
+        "x
+",
+    );
+    for index in 0..20 {
+        repo.write(
+            &format!("newpkg/node_modules/dep/{index}.js"),
+            "x
+",
+        );
+    }
+    repo.write(
+        "other/a.txt",
+        "a
+",
+    );
+    repo.write(
+        "other/b.txt",
+        "b
+",
+    );
+
+    let status = read_status(&repo.git, &repo.root()).expect("status");
+    let count = |path: &str| {
+        let folder = status
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("{path} missing from {:?}", status.files));
+        assert!(!folder.untracked_count_capped);
+        folder.untracked_count
+    };
+    assert_eq!(count("newpkg/"), Some(1));
+    assert_eq!(count("other/"), Some(2));
+}

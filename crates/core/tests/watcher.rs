@@ -154,3 +154,34 @@ fn unwatch_stops_events() {
     std::fs::write(fixture.root.join("src/lib.rs"), "3\n").expect("edit");
     assert!(receiver.recv_timeout(Duration::from_millis(1500)).is_err());
 }
+
+#[test]
+fn watched_directories_can_still_be_renamed() {
+    let fixture: Fixture = fixture();
+    std::fs::create_dir_all(fixture.root.join("src/a/b")).expect("mkdir nested");
+    std::fs::write(
+        fixture.root.join("src/a/b/x.rs"),
+        "1
+",
+    )
+    .expect("write nested");
+    let watchers: RepositoryWatchers = RepositoryWatchers::default();
+    let receiver = watch(&fixture, &watchers);
+
+    // Watch handles on nested directories must not lock their ancestors.
+    std::fs::rename(fixture.root.join("src/a"), fixture.root.join("src/a2"))
+        .expect("rename a nested watched directory");
+    std::fs::rename(fixture.root.join("src"), fixture.root.join("src2"))
+        .expect("rename a top-level watched directory");
+    expect_scope(&receiver, ChangeScope::Worktree);
+
+    // Files inside a renamed directory keep reporting changes.
+    drain(&receiver);
+    std::fs::write(
+        fixture.root.join("src2/a2/b/x.rs"),
+        "2
+",
+    )
+    .expect("edit after rename");
+    expect_scope(&receiver, ChangeScope::Worktree);
+}

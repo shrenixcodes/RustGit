@@ -272,13 +272,19 @@ fn resolve_initial_tips(
             {
                 return Ok(None);
             }
-            let mut args: Vec<String> = vec!["rev-parse".to_owned(), "--end-of-options".to_owned()];
+            // `log_page` has already rejected option-like revisions. Do not pass
+            // `--end-of-options`: `rev-parse` echoes it back as an output line.
+            let mut args: Vec<String> = vec!["rev-parse".to_owned()];
             for rev in revs {
                 args.push(format!("{rev}^{{commit}}"));
             }
             let output: std::process::Output = git.run(root, &args, None)?;
             for line in String::from_utf8_lossy(&output.stdout).lines() {
-                push_tip(line.trim().to_owned());
+                let oid: &str = line.trim();
+                // Only commit ids may become cursor entries.
+                if validate_cursor_oid(oid).is_ok() {
+                    push_tip(oid.to_owned());
+                }
             }
         }
         None => {

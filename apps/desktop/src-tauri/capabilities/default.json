@@ -30,6 +30,7 @@
     "allow-set-repository-pinned",
     "allow-remove-repository",
     "allow-repository-status",
+    "allow-list-untracked-dir",
     "allow-stage-paths",
     "allow-unstage-paths",
     "allow-stage-all",

@@ -5,9 +5,10 @@ mod support;
 use rustgit_git_engine::commit::SigningMode;
 use rustgit_git_engine::{
     ChangeKind, DiffFileStatus, DiffHunk, DiffLineKind, DiffRequest, DiffSide, FileDiff,
-    FileStatus, GitError, HunkAction, HunkRequest, StatusSnapshot, apply_hunk, change_totals,
-    commit_context, create_commit, discard_paths, file_diff, read_status, set_commit_identity,
-    stage_all, stage_paths, unstage_all, unstage_paths,
+    FileStatus, GitError, HunkAction, HunkRequest, StatusSnapshot, UntrackedDirectory, apply_hunk,
+    change_totals, commit_context, create_commit, discard_paths, file_diff,
+    list_untracked_directory, read_status, set_commit_identity, stage_all, stage_paths,
+    unstage_all, unstage_paths,
 };
 use support::TestRepo;
 
@@ -575,4 +576,37 @@ fn repository_identity_is_saved_used_for_commits_and_validated() {
         repo.git_ok(&["log", "-1", "--format=%an <%ae>"]).trim(),
         "Example Author <author@example.test>"
     );
+}
+
+#[test]
+fn untracked_directories_collapse_expand_and_discard() {
+    let repo = TestRepo::new();
+    repo.commit_file("tracked.txt", "ok\n", "initial");
+    repo.write("new_dir/a.txt", "a\n");
+    repo.write("new_dir/sub/b.txt", "b\n");
+    repo.write("new_dir/sub/c.txt", "c\n");
+
+    let status = read_status(&repo.git, &repo.root()).expect("status");
+    let dir_entry = status
+        .files
+        .iter()
+        .find(|file| file.path == "new_dir/")
+        .expect("collapsed folder entry");
+    assert_eq!(dir_entry.unstaged, Some(ChangeKind::Untracked));
+    assert_eq!(dir_entry.untracked_count, Some(3));
+    assert!(!dir_entry.untracked_count_capped);
+
+    let listing: UntrackedDirectory =
+        list_untracked_directory(&repo.git, &repo.root(), "new_dir/", 2).expect("list");
+    assert_eq!(listing.files, vec!["new_dir/a.txt", "new_dir/sub/b.txt"]);
+    assert!(listing.truncated);
+
+    // Discarding one file inside a collapsed untracked folder keeps siblings intact.
+    discard_paths(&repo.git, &repo.root(), &paths(&["new_dir/a.txt"])).expect("discard one");
+    assert!(!repo.root().join("new_dir/a.txt").exists());
+    assert!(repo.root().join("new_dir/sub/b.txt").exists());
+
+    // Discarding the collapsed folder removes all remaining untracked files inside it.
+    discard_paths(&repo.git, &repo.root(), &paths(&["new_dir/"])).expect("discard dir");
+    assert!(!repo.root().join("new_dir").exists());
 }

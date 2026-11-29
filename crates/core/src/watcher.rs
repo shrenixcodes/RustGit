@@ -1,15 +1,13 @@
 //! Filesystem watching for open repositories (`repository-changed`).
 //!
-//! The working tree root is watched non-recursively and each top-level
-//! directory recursively, except `.git` and directories Git ignores, so
-//! `.git/objects`, `node_modules` or `target` never generate events. Events
-//! from ignored directories nested deeper (`apps/app/node_modules`) are
-//! dropped by the debouncer using a per-directory ignore cache. The
-//! per-worktree Git directory (index, HEAD) and the common directory's refs
-//! are watched separately so linked worktrees work. Events are debounced:
-//! 300 ms after the last event, at most 2 s after the first.
+//! Each non-ignored directory in the working tree is watched non-recursively
+//! (walking directories upfront and skipping `.git` and gitignored directories
+//! at any depth so nested `node_modules` or `target` never allocate OS watch
+//! handles). The per-worktree Git directory (index, HEAD) and the common
+//! directory's refs are watched separately so linked worktrees work. Events
+//! are debounced: 300 ms after the last event, at most 2 s after the first.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
@@ -23,6 +21,8 @@ use serde::Serialize;
 pub const QUIET_PERIOD: Duration = Duration::from_millis(300);
 pub const MAX_DELAY: Duration = Duration::from_secs(2);
 pub const MAX_WATCHED: usize = 8;
+const MAX_EVENT_PATHS: usize = 100;
+const IGNORE_CHECK_BATCH: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +48,10 @@ pub const ALL_SCOPES: [ChangeScope; 5] = [
 pub struct RepositoryChanged {
     pub repository_id: i64,
     pub scopes: Vec<ChangeScope>,
+    /// Repository-relative paths touched in the working tree, when bounded.
+    /// `None` means a bulk change/overflow occurred or no working-tree paths apply.
+    #[serde(default)]
+    pub worktree_paths: Option<Vec<String>>,
 }
 
 pub type ChangeSink = Arc<dyn Fn(RepositoryChanged) + Send + Sync>;
@@ -110,7 +114,7 @@ impl Layout {
                         "HEAD" | "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "REBASE_HEAD"
                         | "ORIG_HEAD" | "rebase-merge" | "rebase-apply",
                     ) => Some(ChangeScope::Head),
-                    Some("refs" | "packed-refs" | "FETCH_HEAD") => Some(ChangeScope::Refs),
+                    Some("refs" | "packed-refs") => Some(ChangeScope::Refs),
                     Some("config") => Some(ChangeScope::Config),
                     _ => None,
                 };
@@ -123,52 +127,54 @@ impl Layout {
     }
 }
 
-/// Top-level directories of the working tree that Git does not ignore.
-fn watched_top_level_dirs(git: &GitExecutor, root: &Path) -> Result<Vec<PathBuf>, WatchError> {
-    let mut names: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            let name: String = entry.file_name().to_string_lossy().into_owned();
-            if name != ".git" {
-                names.push(name);
+/// Watches `start` (must already be known non-ignored) and all non-ignored
+/// descendant directories non-recursively, skipping `.git` and symlinks.
+fn watch_non_ignored_tree(
+    watcher: &mut RecommendedWatcher,
+    git: &GitExecutor,
+    root: &Path,
+    start: &Path,
+) -> Result<(), WatchError> {
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    queue.push_back(start.to_path_buf());
+
+    while !queue.is_empty() {
+        let mut children: Vec<(PathBuf, PathBuf)> = Vec::new();
+        while let Some(dir) = queue.pop_front() {
+            watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_dir() || file_type.is_symlink() {
+                    continue;
+                }
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                let child_path: PathBuf = entry.path();
+                if let Ok(rel) = child_path.strip_prefix(root) {
+                    let rel: PathBuf = rel.to_path_buf();
+                    children.push((child_path, rel));
+                }
+            }
+        }
+
+        for batch in children.chunks(IGNORE_CHECK_BATCH) {
+            let rels: Vec<PathBuf> = batch.iter().map(|(_, rel)| rel.clone()).collect();
+            let ignored: BTreeSet<String> = check_ignored_dirs(git, root, &rels);
+            for (abs, rel) in batch {
+                let key: String = rel.to_string_lossy().replace('\\', "/");
+                if !ignored.contains(&key) {
+                    queue.push_back(abs.clone());
+                }
             }
         }
     }
-    let ignored: BTreeSet<String> = ignored_names(git, root, &names);
-    Ok(names
-        .into_iter()
-        .filter(|name: &String| !ignored.contains(name))
-        .map(|name: String| root.join(name))
-        .collect())
-}
-
-fn ignored_names(git: &GitExecutor, root: &Path, names: &[String]) -> BTreeSet<String> {
-    if names.is_empty() {
-        return BTreeSet::new();
-    }
-    let mut input: Vec<u8> = Vec::new();
-    for name in names {
-        input.extend_from_slice(name.as_bytes());
-        input.push(0);
-    }
-    // Exit code 1 means "nothing ignored"; any failure just means we watch more.
-    match git.run_unchecked(root, ["check-ignore", "--stdin", "-z"], Some(&input)) {
-        Ok(output) => output
-            .stdout
-            .split(|byte: &u8| *byte == 0)
-            .filter(|name: &&[u8]| !name.is_empty())
-            .map(|name: &[u8]| {
-                String::from_utf8_lossy(name)
-                    .trim_end_matches('/')
-                    .to_owned()
-            })
-            .collect(),
-        Err(error) => {
-            tracing::warn!(%error, "could not check ignored directories");
-            BTreeSet::new()
-        }
-    }
+    Ok(())
 }
 
 const IGNORE_CACHE_LIMIT: usize = 4096;
@@ -202,7 +208,7 @@ impl IgnoreCache {
         self.directories.insert(relative, ignored);
     }
 
-    /// True when `path` lies inside a directory below `root` that Git ignores.
+    /// True when `path` lies inside (or is) a directory below `root` that Git ignores.
     fn in_ignored_directory(&mut self, git: &GitExecutor, root: &Path, path: &Path) -> bool {
         if path.file_name().is_some_and(|name| name == ".gitignore") {
             self.clear();
@@ -211,12 +217,17 @@ impl IgnoreCache {
         let Ok(relative) = path.strip_prefix(root) else {
             return false;
         };
-        let Some(parent) = relative.parent() else {
-            return false;
+        let target: &Path = if path.is_dir() {
+            relative
+        } else {
+            match relative.parent() {
+                Some(parent) => parent,
+                None => return false,
+            }
         };
         let mut current: PathBuf = PathBuf::new();
         let mut unknown: Vec<PathBuf> = Vec::new();
-        for component in parent.components() {
+        for component in target.components() {
             current.push(component);
             match self.directories.get(&current) {
                 Some(&true) => return true,
@@ -246,11 +257,7 @@ fn check_ignored_dirs(git: &GitExecutor, root: &Path, dirs: &[PathBuf]) -> BTree
         input.extend_from_slice(normalized.as_bytes());
         input.push(0);
     }
-    match git.run_unchecked(
-        root,
-        ["--literal-pathspecs", "check-ignore", "--stdin", "-z"],
-        Some(&input),
-    ) {
+    match git.run_unchecked(root, ["check-ignore", "--stdin", "-z"], Some(&input)) {
         Ok(output) => output
             .stdout
             .split(|byte: &u8| *byte == 0)
@@ -296,10 +303,7 @@ impl RepositoryWatchers {
         ) = mpsc::channel();
         let mut watcher: RecommendedWatcher = notify::recommended_watcher(sender)?;
 
-        watcher.watch(&layout.root, RecursiveMode::NonRecursive)?;
-        for directory in watched_top_level_dirs(git, &layout.root)? {
-            watcher.watch(&directory, RecursiveMode::Recursive)?;
-        }
+        watch_non_ignored_tree(&mut watcher, git, &layout.root, &layout.root)?;
         watcher.watch(&layout.git_dir, RecursiveMode::NonRecursive)?;
         if layout.common_dir != layout.git_dir {
             watcher.watch(&layout.common_dir, RecursiveMode::NonRecursive)?;
@@ -343,28 +347,26 @@ impl RepositoryWatchers {
     }
 }
 
-/// Starts watching a directory created directly under the root, unless Git
-/// ignores it.
-fn watch_new_top_level_dir(
+/// Starts watching a newly created directory (and any non-ignored subdirectories)
+/// unless Git ignores it.
+fn watch_new_directory(
     watcher: &Weak<Mutex<RecommendedWatcher>>,
     git: &GitExecutor,
     layout: &Layout,
+    ignore_cache: &mut IgnoreCache,
     path: &Path,
 ) {
-    let Some(name) = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-    else {
-        return;
-    };
-    if name == ".git" || !ignored_names(git, &layout.root, std::slice::from_ref(&name)).is_empty() {
+    if path.file_name().is_some_and(|name| name == ".git")
+        || path.strip_prefix(&layout.root).is_err()
+        || ignore_cache.in_ignored_directory(git, &layout.root, path)
+    {
         return;
     }
     if let Some(watcher) = watcher.upgrade() {
-        let result: notify::Result<()> = watcher
+        let result: Result<(), WatchError> = watcher
             .lock()
-            .map_err(|_| notify::Error::generic("watcher lock poisoned"))
-            .and_then(|mut watcher| watcher.watch(path, RecursiveMode::Recursive));
+            .map_err(|_| WatchError::Notify(notify::Error::generic("watcher lock poisoned")))
+            .and_then(|mut watcher| watch_non_ignored_tree(&mut watcher, git, &layout.root, path));
         if let Err(error) = result {
             tracing::warn!(%error, path = %path.display(), "could not watch new directory");
         }
@@ -381,6 +383,8 @@ fn spawn_debouncer(
 ) {
     std::thread::spawn(move || {
         let mut pending: BTreeSet<ChangeScope> = BTreeSet::new();
+        let mut worktree_paths: BTreeSet<String> = BTreeSet::new();
+        let mut paths_overflow = false;
         let mut first: Option<Instant> = None;
         let mut last: Instant = Instant::now();
         let mut ignore_cache: IgnoreCache = IgnoreCache::default();
@@ -403,19 +407,34 @@ fn spawn_debouncer(
                             if scope == ChangeScope::Worktree {
                                 if path.file_name().is_some_and(|name| name == ".gitignore") {
                                     ignore_cache.clear();
-                                } else if !pending.contains(&ChangeScope::Worktree)
-                                    && ignore_cache.in_ignored_directory(&git, &layout.root, path)
-                                {
+                                    paths_overflow = true;
+                                } else if ignore_cache.in_ignored_directory(
+                                    &git,
+                                    &layout.root,
+                                    path,
+                                ) {
                                     continue;
+                                } else if !paths_overflow
+                                    && let Ok(rel) = path.strip_prefix(&layout.root)
+                                    && !rel.as_os_str().is_empty()
+                                {
+                                    if worktree_paths.len() >= MAX_EVENT_PATHS {
+                                        paths_overflow = true;
+                                        worktree_paths.clear();
+                                    } else {
+                                        worktree_paths
+                                            .insert(rel.to_string_lossy().replace('\\', "/"));
+                                    }
                                 }
                             }
                             pending.insert(scope);
                         }
-                        let top_level: bool =
-                            path.parent().is_some_and(|parent| layout.is_root(parent));
-                        if top_level && path.is_dir() && !matches!(event.kind, EventKind::Remove(_))
+                        if path.starts_with(&layout.root)
+                            && !layout.is_root(path)
+                            && path.is_dir()
+                            && !matches!(event.kind, EventKind::Remove(_))
                         {
-                            watch_new_top_level_dir(&watcher, &git, &layout, path);
+                            watch_new_directory(&watcher, &git, &layout, &mut ignore_cache, path);
                         }
                     }
                     if !pending.is_empty() {
@@ -427,14 +446,27 @@ fn spawn_debouncer(
                     // Overflow or watch failure: ask for a full refresh.
                     tracing::warn!(%error, repository_id, "filesystem watcher error");
                     pending.extend(ALL_SCOPES);
+                    paths_overflow = true;
+                    worktree_paths.clear();
                     first.get_or_insert_with(Instant::now);
                     last = Instant::now();
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if !pending.is_empty() {
+                        let paths: Option<Vec<String>> = if pending.contains(&ChangeScope::Worktree)
+                            && !paths_overflow
+                            && !worktree_paths.is_empty()
+                        {
+                            Some(std::mem::take(&mut worktree_paths).into_iter().collect())
+                        } else {
+                            worktree_paths.clear();
+                            None
+                        };
+                        paths_overflow = false;
                         sink(RepositoryChanged {
                             repository_id,
                             scopes: std::mem::take(&mut pending).into_iter().collect(),
+                            worktree_paths: paths,
                         });
                     }
                     first = None;
@@ -489,6 +521,7 @@ mod tests {
             None
         );
         assert_eq!(layout.classify(Path::new("/repo/.git/index.lock")), None);
+        assert_eq!(layout.classify(Path::new("/repo/.git/FETCH_HEAD")), None);
         assert_eq!(layout.classify(Path::new("/elsewhere/file")), None);
     }
 

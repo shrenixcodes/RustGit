@@ -21,5 +21,6 @@ pub use operations::{
 };
 pub use updater::{
     DEFAULT_REPOSITORY, UpdateCheckResult, UpdaterError, apply_update, check_for_update,
+    cleanup_old_installers,
 };
 pub use watcher::{ChangeScope, RepositoryChanged, RepositoryWatchers, WatchError};

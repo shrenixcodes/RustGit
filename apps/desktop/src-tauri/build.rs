@@ -13,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "set_repository_pinned",
     "remove_repository",
     "repository_status",
+    "list_untracked_dir",
     "stage_paths",
     "unstage_paths",
     "stage_all",

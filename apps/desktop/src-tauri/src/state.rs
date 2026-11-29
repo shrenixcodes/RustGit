@@ -1,7 +1,10 @@
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 
 use rustgit_git_engine::GitExecutor;
+use tauri::{AppHandle, Manager};
 
 use crate::commands::github::GithubState;
 
@@ -20,6 +23,7 @@ pub struct AppState {
     pub prompts: Arc<PendingPrompts>,
     pub github: Arc<GithubState>,
     pub update_installing: AtomicBool,
+    pub commit_graph_in_flight: Mutex<HashSet<i64>>,
 }
 
 impl AppState {
@@ -38,8 +42,58 @@ impl AppState {
             prompts,
             github,
             update_installing: AtomicBool::new(false),
+            commit_graph_in_flight: Mutex::new(HashSet::new()),
         }
     }
+}
+
+/// Schedules a deduplicated background `git commit-graph write` for `id`.
+pub fn schedule_commit_graph(app: &AppHandle, id: i64) {
+    let state = app.state::<AppState>();
+    let inserted: bool = state
+        .commit_graph_in_flight
+        .lock()
+        .map(|mut set| set.insert(id))
+        .unwrap_or(false);
+    if !inserted {
+        return;
+    }
+    let handle: AppHandle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        struct InFlightGuard {
+            app: AppHandle,
+            id: i64,
+        }
+        impl Drop for InFlightGuard {
+            fn drop(&mut self) {
+                let state = self.app.state::<AppState>();
+                if let Ok(mut set) = state.commit_graph_in_flight.lock() {
+                    set.remove(&self.id);
+                }
+            }
+        }
+        let _guard = InFlightGuard {
+            app: handle.clone(),
+            id,
+        };
+        let state = handle.state::<AppState>();
+        let _read_guard = state.locks.read(id).await;
+        let git: GitExecutor = state.git.clone();
+        let database: Arc<Database> = Arc::clone(&state.database);
+        let result = blocking(move || {
+            let entry = database.get_repository(id)?;
+            rustgit_git_engine::refresh_commit_graph(&git, &PathBuf::from(entry.path))?;
+            Ok(())
+        })
+        .await;
+        if let Err(error) = result {
+            tracing::debug!(
+                repository = id,
+                ?error,
+                "background commit-graph refresh skipped"
+            );
+        }
+    });
 }
 
 /// Runs blocking work (Git processes, SQLite) off the async runtime threads.

@@ -61,12 +61,8 @@ pub fn commit_context(git: &GitExecutor, root: &Path) -> GitResult<CommitContext
         SigningMode::Off
     };
 
-    let head: Option<HeadCommit> = match head_oid(git, root)? {
-        Some(oid) => {
-            let message: String = git
-                .run_text(root, ["log", "-1", "--format=%B", oid.as_str()])?
-                .trim_end()
-                .to_owned();
+    let head: Option<HeadCommit> = match read_head_commit(git, root)? {
+        Some((oid, message)) => {
             let on_upstream: Option<bool> = upstream_contains_head(git, root)?;
             Some(HeadCommit {
                 oid,
@@ -111,28 +107,25 @@ pub fn set_commit_identity(
     commit_context(git, root)
 }
 
-/// The commit HEAD points at, or `None` before the first commit.
-fn head_oid(git: &GitExecutor, root: &Path) -> GitResult<Option<String>> {
+/// Returns HEAD's `(oid, commit message)` in one Git call, or `None` before the first commit.
+fn read_head_commit(git: &GitExecutor, root: &Path) -> GitResult<Option<(String, String)>> {
     let output: std::process::Output =
-        git.run_unchecked(root, ["rev-parse", "--verify", "--quiet", "HEAD"], None)?;
-    let oid: String = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    Ok((output.status.success() && !oid.is_empty()).then_some(oid))
+        git.run_unchecked(root, ["log", "-1", "--format=%H%x00%B", "HEAD"], None)?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let text: String = String::from_utf8_lossy(&output.stdout).into_owned();
+    let Some((oid, message)) = text.split_once('\0') else {
+        return Ok(None);
+    };
+    let oid: &str = oid.trim();
+    if oid.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((oid.to_owned(), message.trim_end().to_owned())))
 }
 
 fn upstream_contains_head(git: &GitExecutor, root: &Path) -> GitResult<Option<bool>> {
-    let upstream: std::process::Output = git.run_unchecked(
-        root,
-        [
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-        None,
-    )?;
-    if !upstream.status.success() {
-        return Ok(None);
-    }
     let output: std::process::Output = git.run_unchecked(
         root,
         ["merge-base", "--is-ancestor", "HEAD", "@{upstream}"],
@@ -141,6 +134,8 @@ fn upstream_contains_head(git: &GitExecutor, root: &Path) -> GitResult<Option<bo
     match output.status.code() {
         Some(0) => Ok(Some(true)),
         Some(1) => Ok(Some(false)),
+        // 128: no upstream configured, detached HEAD, or unborn/missing ref.
+        Some(128) => Ok(None),
         code => Err(GitError::CommandFailed {
             command: "merge-base --is-ancestor".to_owned(),
             exit_code: code,

@@ -4,7 +4,7 @@ mod support;
 
 use rustgit_git_engine::{
     ChangeKind, GitError, GitExecutor, RepositoryLocation, StatusSnapshot, discover, init,
-    read_status,
+    list_untracked_directory, read_status,
 };
 use support::TestRepo;
 
@@ -193,10 +193,12 @@ fn status_reports_real_changes() {
     assert_eq!(find("tracked.txt").unstaged, Some(ChangeKind::Modified));
     assert_eq!(find("delete-me.txt").unstaged, Some(ChangeKind::Deleted));
     assert_eq!(find("staged.txt").staged, Some(ChangeKind::Added));
-    assert_eq!(
-        find("ünïcode dir/file.txt").unstaged,
-        Some(ChangeKind::Untracked)
-    );
+    let dir = find("ünïcode dir/");
+    assert_eq!(dir.unstaged, Some(ChangeKind::Untracked));
+    assert_eq!(dir.untracked_count, Some(1));
+    let listing =
+        list_untracked_directory(&repo.git, &repo.root(), "ünïcode dir/", 50).expect("list dir");
+    assert_eq!(listing.files, ["ünïcode dir/file.txt"]);
 }
 
 #[test]

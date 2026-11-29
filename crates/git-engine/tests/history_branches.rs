@@ -8,8 +8,9 @@ use rustgit_git_engine::refs::{CheckoutMode, HeadState, RefKind};
 use rustgit_git_engine::{
     ChangeKind, GitError, InProgress, abort_operation, checkout_branch, cherry_pick,
     commit_details, commit_file_diff, conflict_versions, continue_operation, create_branch,
-    delete_branch, list_refs, log_page, merge_branch, read_status, rebase_branch, rename_branch,
-    resolve_conflict, revert_commit, set_upstream, skip_operation,
+    delete_branch, list_refs, log_page, merge_branch, read_status, rebase_branch,
+    refresh_commit_graph, rename_branch, resolve_conflict, revert_commit, set_upstream,
+    skip_operation,
 };
 use support::TestRepo;
 
@@ -492,4 +493,61 @@ fn log_lists_the_commits_of_a_range() {
         .map(|commit| commit.summary.as_str())
         .collect();
     assert_eq!(summaries, ["feature change"]);
+}
+
+#[test]
+fn log_cursor_walks_branched_history_without_duplicates_and_writes_commit_graph() {
+    let repo: TestRepo = diverged_repo(false);
+    for i in 0..5 {
+        repo.commit_file("f.txt", &format!("f{i}\n"), &format!("f {i}"));
+    }
+    repo.git_ok(&["checkout", "main"]);
+    for i in 0..4 {
+        repo.commit_file("m.txt", &format!("m{i}\n"), &format!("m {i}"));
+    }
+
+    let mut via_cursor: Vec<String> = Vec::new();
+    let mut cursor: Option<Vec<String>> = None;
+    loop {
+        let page = log_page(
+            &repo.git,
+            &repo.root(),
+            &LogQuery {
+                limit: 3,
+                cursor: cursor.clone(),
+                ..LogQuery::default()
+            },
+        )
+        .expect("cursor page");
+        via_cursor.extend(page.commits.iter().map(|c| c.oid.clone()));
+        if !page.has_more {
+            assert!(page.next_cursor.is_none());
+            break;
+        }
+        assert!(page.next_cursor.is_some());
+        cursor = page.next_cursor;
+    }
+
+    let full = log_page(&repo.git, &repo.root(), &query(100)).expect("full log");
+    let mut cursor_sorted = via_cursor.clone();
+    cursor_sorted.sort();
+    cursor_sorted.dedup();
+    assert_eq!(
+        cursor_sorted.len(),
+        via_cursor.len(),
+        "cursor pages must not duplicate commits"
+    );
+    let mut full_sorted: Vec<String> = full.commits.iter().map(|c| c.oid.clone()).collect();
+    full_sorted.sort();
+    assert_eq!(
+        cursor_sorted, full_sorted,
+        "cursor traversal must cover the exact same commits"
+    );
+
+    refresh_commit_graph(&repo.git, &repo.root()).expect("commit-graph");
+    assert!(
+        repo.root()
+            .join(".git/objects/info/commit-graphs/commit-graph-chain")
+            .exists()
+    );
 }

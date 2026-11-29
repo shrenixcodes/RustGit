@@ -8,10 +8,10 @@ use rustgit_git_engine::{
     CommitDetails, Comparison, ConflictVersions, DEFAULT_CONTEXT_LINES, FileDiff,
     IntegrationResult, LogPage, LogQuery, RefList, StatusSnapshot,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use super::changes::{mutate, read, write};
-use crate::state::AppState;
+use crate::state::{AppState, schedule_commit_graph};
 
 #[tauri::command]
 #[expect(
@@ -24,6 +24,7 @@ pub async fn log_page(
     revisions: Option<Vec<String>>,
     skip: u32,
     limit: u32,
+    cursor: Option<Vec<String>>,
     search: Option<LogSearch>,
     since: Option<i64>,
     until: Option<i64>,
@@ -32,6 +33,7 @@ pub async fn log_page(
         revisions,
         skip,
         limit,
+        cursor,
         search,
         since,
         until,
@@ -198,59 +200,85 @@ pub async fn set_upstream(
 
 #[tauri::command]
 pub async fn merge_branch(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     source: String,
     strategy: MergeStrategy,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, move |git, root| {
+    let result: IntegrationResult = write(&state, id, move |git, root| {
         rustgit_git_engine::merge_branch(git, root, &source, strategy)
     })
-    .await
+    .await?;
+    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
+        schedule_commit_graph(&app, id);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn rebase_branch(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     onto: String,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, move |git, root| {
+    let result: IntegrationResult = write(&state, id, move |git, root| {
         rustgit_git_engine::rebase_branch(git, root, &onto)
     })
-    .await
+    .await?;
+    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
+        schedule_commit_graph(&app, id);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn cherry_pick(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     oids: Vec<String>,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, move |git, root| {
+    let result: IntegrationResult = write(&state, id, move |git, root| {
         rustgit_git_engine::cherry_pick(git, root, &oids)
     })
-    .await
+    .await?;
+    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
+        schedule_commit_graph(&app, id);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn revert_commit(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     oid: String,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, move |git, root| {
+    let result: IntegrationResult = write(&state, id, move |git, root| {
         rustgit_git_engine::revert_commit(git, root, &oid)
     })
-    .await
+    .await?;
+    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
+        schedule_commit_graph(&app, id);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn continue_operation(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, rustgit_git_engine::continue_operation).await
+    let result: IntegrationResult =
+        write(&state, id, rustgit_git_engine::continue_operation).await?;
+    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
+        schedule_commit_graph(&app, id);
+    }
+    Ok(result)
 }
 
 #[tauri::command]

@@ -31,6 +31,7 @@ import type {
   Settings,
   StatusSnapshot,
   ThemePreference,
+  UntrackedDirectory,
   UpdateCheckResult,
   WorkingDiffSide,
 } from "./types";
@@ -77,6 +78,8 @@ export const queryKeys = {
   diff: (repositoryId: number, path: string, side: WorkingDiffSide, ignoreWhitespace: boolean) =>
     ["repositories", repositoryId, "diff", path, side, ignoreWhitespace] as const,
   totals: (repositoryId: number) => ["repositories", repositoryId, "totals"] as const,
+  untrackedDirs: (repositoryId: number) => ["repositories", repositoryId, "untracked-dir"] as const,
+  untrackedDir: (repositoryId: number, path: string) => ["repositories", repositoryId, "untracked-dir", path] as const,
   commitContext: (repositoryId: number) => ["repositories", repositoryId, "commit-context"] as const,
   remotes: (repositoryId: number) => ["repositories", repositoryId, "remotes"] as const,
   stashes: (repositoryId: number) => ["repositories", repositoryId, "stashes"] as const,
@@ -125,12 +128,12 @@ export function createQueryClient(): QueryClient {
     mutationCache,
     defaultOptions: {
       queries: {
-        // Data changes through user actions or filesystem events, never through timers.
+        // Data changes through user actions or filesystem events, never through timers or focus switches.
         staleTime: 30_000,
         // Keep inactive queries from pinning large parsed diff/log heaps on low-RAM machines.
         gcTime: 90_000,
         retry: false,
-        refetchOnWindowFocus: true,
+        refetchOnWindowFocus: false,
       },
       mutations: { retry: false },
     },
@@ -212,6 +215,54 @@ export function useRefs(repositoryId: number | null): UseQueryResult<RefList, Ip
   });
 }
 
+export interface LogPageParam {
+  skip: number;
+  cursor?: string[] | null;
+}
+
+/**
+ * Drops extra pages from cached infinite logs so only the first chunk reloads
+ * after a ref/branch/commit change.
+ */
+export function resetLogToFirstPage(client: QueryClient, repositoryId: number): void {
+  client.setQueriesData<InfiniteData<LogPage, LogPageParam>>(
+    { queryKey: queryKeys.logAll(repositoryId) },
+    (existing) =>
+      existing !== undefined && existing.pages.length > 1
+        ? {
+            pages: existing.pages.slice(0, 1),
+            pageParams: existing.pageParams.slice(0, 1),
+          }
+        : existing,
+  );
+  void client.invalidateQueries({ queryKey: queryKeys.logAll(repositoryId) });
+}
+
+/** Invalidates only the diff queries matching `paths` (or files inside an untracked `dir/`). */
+export function invalidateDiffsForPaths(
+  client: QueryClient,
+  repositoryId: number,
+  paths: Iterable<string>,
+): void {
+  const targets: string[] = [...new Set(paths)];
+  if (targets.length === 0) return;
+  const dirPrefixes: string[] = targets.filter((path) => path.endsWith("/"));
+  if (dirPrefixes.length === 0 && targets.length === 1) {
+    void client.invalidateQueries({ queryKey: [...queryKeys.diffs(repositoryId), targets[0]] });
+    return;
+  }
+  const exactSet: ReadonlySet<string> = new Set(targets);
+  void client.invalidateQueries({
+    queryKey: queryKeys.diffs(repositoryId),
+    predicate: (query) => {
+      const filePath: unknown = query.queryKey[3];
+      if (typeof filePath !== "string") return false;
+      if (exactSet.has(filePath)) return true;
+      return dirPrefixes.some((prefix) => filePath.startsWith(prefix));
+    },
+  });
+}
+
 /**
  * Paged history. Pages are requested on demand (never the whole log), and
  * unchanged page objects keep their identity across refetches (structural
@@ -220,25 +271,45 @@ export function useRefs(repositoryId: number | null): UseQueryResult<RefList, Ip
 export function useLogPages(
   repositoryId: number,
   filters: LogFilters,
-): UseInfiniteQueryResult<InfiniteData<LogPage, number>, IpcError> {
+): UseInfiniteQueryResult<InfiniteData<LogPage, LogPageParam>, IpcError> {
   return useInfiniteQuery({
     queryKey: queryKeys.log(repositoryId, filters),
-    initialPageParam: 0,
+    initialPageParam: { skip: 0, cursor: null } as LogPageParam,
     queryFn: ({ pageParam }) =>
       ipc.logPage({
         id: repositoryId,
         revisions: filters.revision === null ? null : [filters.revision],
-        skip: pageParam,
+        skip: pageParam.skip,
         limit: LOG_PAGE_SIZE,
+        cursor: pageParam.cursor ?? null,
         search: filters.search,
         since: filters.since,
         until: filters.until,
       }),
     getNextPageParam: (lastPage: LogPage, pages: LogPage[]) =>
-      lastPage.hasMore ? pages.reduce((count: number, page: LogPage) => count + page.commits.length, 0) : undefined,
+      lastPage.hasMore
+        ? {
+            skip: pages.reduce((count: number, page: LogPage) => count + page.commits.length, 0),
+            cursor: lastPage.nextCursor ?? null,
+          }
+        : undefined,
     // Filesystem watcher / head & ref mutations invalidate immediately; avoid multi-page refetch storms on focus.
     staleTime: 60_000,
     gcTime: 90_000,
+  });
+}
+
+export function useUntrackedDir(
+  repositoryId: number,
+  path: string,
+  enabled: boolean,
+): UseQueryResult<UntrackedDirectory, IpcError> {
+  return useQuery({
+    queryKey: queryKeys.untrackedDir(repositoryId, path),
+    queryFn: () => ipc.listUntrackedDir(repositoryId, path),
+    enabled,
+    staleTime: 5_000,
+    gcTime: 60_000,
   });
 }
 
@@ -385,10 +456,25 @@ export function useStaging(repositoryId: number): UseMutationResult<StatusSnapsh
     },
     meta: { operation: "Change staging", describe: (variables: unknown) => describeStaging(variables as StagingRequest) },
     onSuccess: (status: StatusSnapshot) => client.setQueryData(queryKeys.status(repositoryId), status),
-    onSettled: (_data, error) => {
-      // After a failure (for example a stale diff) the cached status may be out of date too.
-      if (error !== null) void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
-      invalidateWorkingState(client, repositoryId);
+    onSettled: (_data, error, request) => {
+      if (error !== null) {
+        // After a failure (for example a stale diff) the cached status may be out of date too.
+        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+        invalidateWorkingState(client, repositoryId);
+        void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(repositoryId) });
+        return;
+      }
+      if (request.kind === "stage" || request.kind === "unstage" || request.kind === "discard") {
+        invalidateDiffsForPaths(client, repositoryId, request.paths);
+        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(repositoryId) });
+      } else if (request.kind === "hunk") {
+        invalidateDiffsForPaths(client, repositoryId, [request.path]);
+        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+      } else {
+        invalidateWorkingState(client, repositoryId);
+        void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(repositoryId) });
+      }
     },
   });
 }
@@ -405,7 +491,7 @@ export function useCreateCommit(
     },
     onSuccess: (result: CommitResult) => {
       client.setQueryData(queryKeys.status(repositoryId), result.status);
-      void client.invalidateQueries({ queryKey: queryKeys.logAll(repositoryId) });
+      resetLogToFirstPage(client, repositoryId);
       void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
     },
     onSettled: () => {
@@ -551,13 +637,21 @@ export function useBranchOperation(repositoryId: number): UseMutationResult<Bran
       }
     },
     meta: { operation: "Branch operation", describe: (variables: unknown) => describeBranchRequest(variables as BranchRequest) },
-    onSettled: () => {
+    onSettled: (_data, _error, request) => {
       void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
       void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.logAll(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+      resetLogToFirstPage(client, repositoryId);
+      if (request.kind !== "rename" && request.kind !== "delete" && request.kind !== "set_upstream") {
+        void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+      }
+      if (
+        request.kind !== "rename" &&
+        request.kind !== "delete" &&
+        !(request.kind === "create" && !request.checkout)
+      ) {
+        void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+      }
     },
   });
 }

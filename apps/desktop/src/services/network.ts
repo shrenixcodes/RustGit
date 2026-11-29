@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ipc, toIpcError, type IpcError } from "./ipc";
-import { queryKeys } from "./queries";
+import { queryKeys, resetLogToFirstPage } from "./queries";
 import type { OperationFinishedEvent, OperationKind, OperationProgressEvent, OperationStarted, PullMode } from "./types";
 import { useActivity } from "../stores/activity";
 import { useOperations } from "../stores/operations";
@@ -92,8 +92,29 @@ function finish(event: OperationFinishedEvent, client: QueryClient | null): void
     if (known?.kind === "clone") {
       void client.invalidateQueries({ queryKey: queryKeys.repositories, exact: true });
     } else if (repositoryId !== null) {
-      // Fetch moves remote refs, pull also the branch and working tree, push the upstream counts.
-      void client.invalidateQueries({ queryKey: queryKeys.repository(repositoryId) });
+      if (known?.kind === "fetch") {
+        if (event.unchanged !== true) {
+          void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+          void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
+          resetLogToFirstPage(client, repositoryId);
+          void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+        }
+      } else if (known?.kind === "push" || known?.kind === "delete_remote_branch") {
+        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
+        resetLogToFirstPage(client, repositoryId);
+        void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+      } else {
+        // Pull (or unknown): remote refs, branch head, and working tree may all change.
+        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
+        resetLogToFirstPage(client, repositoryId);
+        void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.stashes(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.worktrees(repositoryId) });
+      }
     }
   }
   const list = waiters.get(event.operationId);

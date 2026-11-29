@@ -36,9 +36,10 @@ fn fixture() -> Fixture {
         &["config", "user.email", "watch@rustgit.invalid"],
     );
     git(&executor, &root, &["config", "commit.gpgsign", "false"]);
-    std::fs::write(root.join(".gitignore"), "ignored_dir/\n").expect("gitignore");
+    std::fs::write(root.join(".gitignore"), "ignored_dir/\nnode_modules/\n").expect("gitignore");
     std::fs::write(root.join("src/lib.rs"), "1\n").expect("write");
     std::fs::create_dir(root.join("ignored_dir")).expect("mkdir ignored");
+    std::fs::create_dir_all(root.join("apps/web/node_modules/pkg")).expect("mkdir nested ignored");
     git(&executor, &root, &["add", "."]);
     git(&executor, &root, &["commit", "-m", "initial"]);
     let location: RepositoryLocation = discover(&executor, &root).expect("discover");
@@ -96,6 +97,10 @@ fn reports_worktree_index_and_ref_changes() {
     std::fs::write(fixture.root.join("src/lib.rs"), "2\n").expect("edit");
     let change: RepositoryChanged = expect_scope(&receiver, ChangeScope::Worktree);
     assert_eq!(change.repository_id, 7);
+    assert_eq!(
+        change.worktree_paths.as_deref(),
+        Some(&["src/lib.rs".to_owned()][..])
+    );
 
     drain(&receiver);
     git(&fixture.git, &fixture.root, &["add", "src/lib.rs"]);
@@ -113,9 +118,14 @@ fn ignored_directories_are_not_watched_and_new_directories_are() {
     let receiver = watch(&fixture, &watchers);
 
     std::fs::write(fixture.root.join("ignored_dir/build.out"), "x\n").expect("write ignored");
+    std::fs::write(
+        fixture.root.join("apps/web/node_modules/pkg/index.js"),
+        "x\n",
+    )
+    .expect("write nested ignored");
     assert!(
         receiver.recv_timeout(Duration::from_millis(1500)).is_err(),
-        "changes inside an ignored top-level directory must not emit events"
+        "changes inside ignored top-level or nested directories must not emit events"
     );
 
     std::fs::create_dir(fixture.root.join("docs")).expect("mkdir");
@@ -123,6 +133,14 @@ fn ignored_directories_are_not_watched_and_new_directories_are() {
     drain(&receiver);
     std::fs::write(fixture.root.join("docs/readme.md"), "new\n").expect("write");
     expect_scope(&receiver, ChangeScope::Worktree);
+
+    drain(&receiver);
+    std::fs::write(fixture.root.join(".git/FETCH_HEAD"), "abc\tbranch 'main'\n")
+        .expect("fetch head");
+    assert!(
+        receiver.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "touching FETCH_HEAD alone must not emit ref changes"
+    );
 }
 
 #[test]

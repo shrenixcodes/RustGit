@@ -1,9 +1,16 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::error::{GitError, GitResult};
-use crate::executor::GitExecutor;
+use crate::executor::{CappedOutput, GitExecutor};
+use crate::pathspec::validate_relative_path;
+
+const LITERAL: &str = "--literal-pathspecs";
+pub const MAX_STATUS_BYTES: usize = 2 * 1024 * 1024;
+pub const UNTRACKED_DIR_COUNT_CAP: u32 = 10_000;
+pub const MAX_UNTRACKED_DIR_LIST: u32 = 2_000;
 
 /// The kind of change recorded for one side (index or working tree) of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -28,6 +35,12 @@ pub struct FileStatus {
     pub staged: Option<ChangeKind>,
     pub unstaged: Option<ChangeKind>,
     pub conflicted: bool,
+    /// Present for collapsed untracked folders (`path` ends with `/`): bounded file count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub untracked_count: Option<u32>,
+    /// True when the folder's untracked file count hit `UNTRACKED_DIR_COUNT_CAP`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub untracked_count_capped: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -48,6 +61,16 @@ pub struct StatusSnapshot {
     pub branch: BranchStatus,
     pub files: Vec<FileStatus>,
     pub in_progress: InProgress,
+    /// True when `git status` exceeded `MAX_STATUS_BYTES` and trailing entries were omitted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UntrackedDirectory {
+    pub files: Vec<String>,
+    pub truncated: bool,
 }
 
 /// A multi-step operation Git has started and not finished.
@@ -120,24 +143,120 @@ fn git_dir_of(git: &GitExecutor, root: &Path) -> GitResult<PathBuf> {
 
 /// Reads the working tree status with `git status --porcelain=v2 -z`.
 pub fn read_status(git: &GitExecutor, root: &Path) -> GitResult<StatusSnapshot> {
-    let output: std::process::Output = git.run(
+    let output: CappedOutput = git.run_capped(
         root,
         [
             "status",
             "--porcelain=v2",
             "--branch",
             "-z",
-            "--untracked-files=all",
+            "--untracked-files=normal",
         ],
-        None,
+        MAX_STATUS_BYTES,
+        &[0],
     )?;
-    let mut snapshot: StatusSnapshot = parse_porcelain_v2(&output.stdout)?;
+    let mut snapshot: StatusSnapshot =
+        parse_porcelain_v2_capped(&output.output.stdout, output.truncated)?;
+    snapshot.truncated = output.truncated;
+    for file in &mut snapshot.files {
+        if file.unstaged == Some(ChangeKind::Untracked) && file.path.ends_with('/') {
+            let (count, capped) = count_files_bounded(
+                &root.join(file.path.trim_end_matches('/')),
+                UNTRACKED_DIR_COUNT_CAP,
+            );
+            file.untracked_count = Some(count);
+            file.untracked_count_capped = capped;
+        }
+    }
     snapshot.in_progress = in_progress(git, root)?;
     Ok(snapshot)
 }
 
+/// Lists untracked files inside a collapsed untracked directory (`dir_path`),
+/// respecting `.gitignore` and capped at `limit`.
+pub fn list_untracked_directory(
+    git: &GitExecutor,
+    root: &Path,
+    dir_path: &str,
+    limit: u32,
+) -> GitResult<UntrackedDirectory> {
+    let trimmed: &str = dir_path.trim_end_matches('/');
+    validate_relative_path(trimmed)?;
+    let limit: usize = limit.clamp(1, MAX_UNTRACKED_DIR_LIST) as usize;
+    let pathspec: String = format!("{trimmed}/");
+    let output: CappedOutput = git.run_capped(
+        root,
+        [
+            LITERAL,
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            pathspec.as_str(),
+        ],
+        MAX_STATUS_BYTES,
+        &[0],
+    )?;
+    let snapshot: StatusSnapshot =
+        parse_porcelain_v2_capped(&output.output.stdout, output.truncated)?;
+    let mut files: Vec<String> = Vec::with_capacity(snapshot.files.len().min(limit));
+    let mut truncated: bool = output.truncated;
+    for entry in snapshot.files {
+        if entry.unstaged == Some(ChangeKind::Untracked) && !entry.path.ends_with('/') {
+            if files.len() >= limit {
+                truncated = true;
+                break;
+            }
+            files.push(entry.path);
+        }
+    }
+    Ok(UntrackedDirectory { files, truncated })
+}
+
+fn count_files_bounded(dir: &Path, cap: u32) -> (u32, bool) {
+    let mut queue: VecDeque<PathBuf> = VecDeque::new();
+    queue.push_back(dir.to_path_buf());
+    let mut count: u32 = 0;
+
+    while let Some(current) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_dir() {
+                queue.push_back(entry.path());
+            } else {
+                count = count.saturating_add(1);
+                if count >= cap {
+                    return (cap, true);
+                }
+            }
+        }
+    }
+    (count, false)
+}
+
 /// Parses NUL-separated porcelain v2 status output.
 pub fn parse_porcelain_v2(raw: &[u8]) -> GitResult<StatusSnapshot> {
+    parse_porcelain_v2_capped(raw, false)
+}
+
+fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSnapshot> {
+    let raw: &[u8] = if truncated {
+        match raw.iter().rposition(|byte: &u8| *byte == 0) {
+            Some(last_nul) => &raw[..=last_nul],
+            None => b"",
+        }
+    } else {
+        raw
+    };
     let mut snapshot: StatusSnapshot = StatusSnapshot::default();
     let mut records = raw
         .split(|byte: &u8| *byte == 0)
@@ -164,7 +283,12 @@ pub fn parse_porcelain_v2(raw: &[u8]) -> GitResult<StatusSnapshot> {
                 let fields: Vec<&str> = rest.splitn(9, ' ').collect();
                 let xy: &str = field(&fields, 0, record)?;
                 let path: &str = field(&fields, 8, record)?;
-                let original = records.next().ok_or_else(|| parse_error(record))?;
+                let Some(original) = records.next() else {
+                    if truncated {
+                        break;
+                    }
+                    return Err(parse_error(record));
+                };
                 snapshot
                     .files
                     .push(changed_entry(xy, path, Some(original.into_owned())));
@@ -178,6 +302,8 @@ pub fn parse_porcelain_v2(raw: &[u8]) -> GitResult<StatusSnapshot> {
                     staged: None,
                     unstaged: Some(ChangeKind::Unmerged),
                     conflicted: true,
+                    untracked_count: None,
+                    untracked_count_capped: false,
                 });
             }
             "?" => snapshot.files.push(FileStatus {
@@ -186,6 +312,8 @@ pub fn parse_porcelain_v2(raw: &[u8]) -> GitResult<StatusSnapshot> {
                 staged: None,
                 unstaged: Some(ChangeKind::Untracked),
                 conflicted: false,
+                untracked_count: None,
+                untracked_count_capped: false,
             }),
             // Ignored files are not requested; skip defensively.
             "!" => {}
@@ -236,6 +364,8 @@ fn changed_entry(xy: &str, path: &str, original_path: Option<String>) -> FileSta
         staged,
         unstaged,
         conflicted: false,
+        untracked_count: None,
+        untracked_count_capped: false,
     }
 }
 

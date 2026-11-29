@@ -1,6 +1,6 @@
 //! Commit log pages, commit details and diffs of committed files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,6 @@ use crate::diff::{
 };
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
-use crate::index::has_head;
 use crate::pathspec::validate_relative_path;
 use crate::status::ChangeKind;
 
@@ -39,6 +38,8 @@ pub struct LogQuery {
     pub revisions: Option<Vec<String>>,
     pub skip: u32,
     pub limit: u32,
+    /// Frontier commit OIDs from the previous `LogPage::next_cursor` to resume without `--skip`.
+    pub cursor: Option<Vec<String>>,
     pub search: Option<LogSearch>,
     /// Unix seconds, inclusive bounds on committer time.
     pub since: Option<i64>,
@@ -62,6 +63,8 @@ pub struct LogCommit {
 pub struct LogPage {
     pub commits: Vec<LogCommit>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<Vec<String>>,
 }
 
 /// Rejects revision arguments that Git could parse as options.
@@ -71,6 +74,22 @@ pub(crate) fn validate_revision(revision: &str) -> GitResult<()> {
             "'{revision}' is not a valid revision"
         )));
     }
+    Ok(())
+}
+
+/// Keeps Git's split commit-graph up to date so history walks stay fast in large repos.
+pub fn refresh_commit_graph(git: &GitExecutor, root: &Path) -> GitResult<()> {
+    git.run(
+        root,
+        [
+            "commit-graph",
+            "write",
+            "--reachable",
+            "--changed-paths",
+            "--split",
+        ],
+        None,
+    )?;
     Ok(())
 }
 
@@ -89,14 +108,30 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
         return sha_lookup(git, root, text);
     }
 
+    let can_use_cursor: bool =
+        query.search.is_none() && query.since.is_none() && query.until.is_none();
+
+    if can_use_cursor && let Some(cursor) = &query.cursor {
+        if cursor.is_empty() {
+            return Ok(LogPage {
+                commits: Vec::new(),
+                has_more: false,
+                next_cursor: None,
+            });
+        }
+        return log_page_from_cursor(git, root, query.limit, cursor);
+    }
+
     let mut args: Vec<String> = vec![
         "log".to_owned(),
         "--topo-order".to_owned(),
         "-z".to_owned(),
         LOG_FORMAT.to_owned(),
-        format!("--skip={}", query.skip),
         format!("--max-count={}", query.limit + 1),
     ];
+    if query.skip > 0 {
+        args.push(format!("--skip={}", query.skip));
+    }
     if let Some(search) = &query.search {
         args.push("--regexp-ignore-case".to_owned());
         args.push("--fixed-strings".to_owned());
@@ -113,6 +148,7 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
         args.push(format!("--min-age={until}"));
     }
 
+    let mut head_oid: Option<String> = None;
     match &query.revisions {
         Some(revisions) => {
             for revision in revisions {
@@ -123,13 +159,15 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
         }
         None => {
             args.extend(["--branches", "--remotes", "--tags"].map(str::to_owned));
-            if has_head(git, root)? {
+            head_oid = head_commit_oid(git, root)?;
+            if head_oid.is_some() {
                 args.push("HEAD".to_owned());
             } else if !has_any_ref(git, root)? {
                 // Unborn branch and no refs: nothing to walk.
                 return Ok(LogPage {
                     commits: Vec::new(),
                     has_more: false,
+                    next_cursor: None,
                 });
             }
         }
@@ -140,7 +178,162 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
     let mut commits: Vec<LogCommit> = parse_log(&output.stdout)?;
     let has_more: bool = commits.len() > query.limit as usize;
     commits.truncate(query.limit as usize);
-    Ok(LogPage { commits, has_more })
+
+    let next_cursor: Option<Vec<String>> = if has_more && can_use_cursor && query.skip == 0 {
+        resolve_initial_tips(git, root, &query.revisions, head_oid.as_deref())?
+            .map(|tips| next_frontier(&tips, &commits))
+            .filter(|next| !next.is_empty())
+    } else {
+        None
+    };
+
+    Ok(LogPage {
+        commits,
+        has_more,
+        next_cursor,
+    })
+}
+
+fn log_page_from_cursor(
+    git: &GitExecutor,
+    root: &Path,
+    limit: u32,
+    cursor: &[String],
+) -> GitResult<LogPage> {
+    for token in cursor {
+        validate_cursor_oid(token)?;
+    }
+    let stdin: String = cursor.join("\n");
+    let max_count: String = format!("--max-count={}", limit + 1);
+    let output: std::process::Output = git.run(
+        root,
+        [
+            "log",
+            "--topo-order",
+            "-z",
+            LOG_FORMAT,
+            max_count.as_str(),
+            "--stdin",
+            "--",
+        ],
+        Some(stdin.as_bytes()),
+    )?;
+    let mut commits: Vec<LogCommit> = parse_log(&output.stdout)?;
+    let has_more: bool = commits.len() > limit as usize;
+    commits.truncate(limit as usize);
+    let next_cursor: Option<Vec<String>> = has_more
+        .then(|| next_frontier(cursor, &commits))
+        .filter(|next| !next.is_empty());
+    Ok(LogPage {
+        commits,
+        has_more,
+        next_cursor,
+    })
+}
+
+fn validate_cursor_oid(token: &str) -> GitResult<()> {
+    if !(4..=64).contains(&token.len()) || !token.chars().all(|c: char| c.is_ascii_hexdigit()) {
+        return Err(GitError::InvalidRequest(format!(
+            "'{token}' is not a valid log cursor commit id"
+        )));
+    }
+    Ok(())
+}
+
+fn head_commit_oid(git: &GitExecutor, root: &Path) -> GitResult<Option<String>> {
+    let output: std::process::Output = git.run_unchecked(
+        root,
+        ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        None,
+    )?;
+    let oid: String = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((output.status.success() && !oid.is_empty()).then_some(oid))
+}
+
+fn resolve_initial_tips(
+    git: &GitExecutor,
+    root: &Path,
+    revisions: &Option<Vec<String>>,
+    head_oid: Option<&str>,
+) -> GitResult<Option<Vec<String>>> {
+    let mut tips: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut push_tip = |oid: String| {
+        if !oid.is_empty() && seen.insert(oid.clone()) {
+            tips.push(oid);
+        }
+    };
+
+    match revisions {
+        Some(revs) => {
+            if revs
+                .iter()
+                .any(|rev| rev.contains("..") || rev.starts_with('^'))
+            {
+                return Ok(None);
+            }
+            let mut args: Vec<String> = vec!["rev-parse".to_owned(), "--end-of-options".to_owned()];
+            for rev in revs {
+                args.push(format!("{rev}^{{commit}}"));
+            }
+            let output: std::process::Output = git.run(root, &args, None)?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                push_tip(line.trim().to_owned());
+            }
+        }
+        None => {
+            if let Some(oid) = head_oid {
+                push_tip(oid.to_owned());
+            }
+            let output: std::process::Output = git.run(
+                root,
+                [
+                    "for-each-ref",
+                    "--format=%(objecttype) %(objectname) %(*objecttype) %(*objectname)",
+                    "refs/heads",
+                    "refs/remotes",
+                    "refs/tags",
+                ],
+                None,
+            )?;
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let obj_type = parts.next().unwrap_or_default();
+                let obj_name = parts.next().unwrap_or_default();
+                let peeled_type = parts.next().unwrap_or_default();
+                let peeled_name = parts.next().unwrap_or_default();
+                if peeled_type == "commit" && !peeled_name.is_empty() {
+                    push_tip(peeled_name.to_owned());
+                } else if obj_type == "commit" && !obj_name.is_empty() {
+                    push_tip(obj_name.to_owned());
+                }
+            }
+        }
+    }
+
+    Ok(Some(tips))
+}
+
+fn next_frontier(frontier: &[String], emitted: &[LogCommit]) -> Vec<String> {
+    let emitted_set: HashSet<&str> = emitted.iter().map(|c| c.oid.as_str()).collect();
+    let mut next: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+
+    for commit in emitted {
+        for parent in &commit.parents {
+            let parent_id: &str = parent.as_str();
+            if !emitted_set.contains(parent_id) && seen.insert(parent_id) {
+                next.push(parent.clone());
+            }
+        }
+    }
+    for tip in frontier {
+        let tip_id: &str = tip.as_str();
+        if !emitted_set.contains(tip_id) && seen.insert(tip_id) {
+            next.push(tip.clone());
+        }
+    }
+    next
 }
 
 fn has_any_ref(git: &GitExecutor, root: &Path) -> GitResult<bool> {
@@ -179,6 +372,7 @@ fn sha_lookup(git: &GitExecutor, root: &Path, text: &str) -> GitResult<LogPage> 
         return Ok(LogPage {
             commits: Vec::new(),
             has_more: false,
+            next_cursor: None,
         });
     }
     let oid: String = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
@@ -198,6 +392,7 @@ fn sha_lookup(git: &GitExecutor, root: &Path, text: &str) -> GitResult<LogPage> 
     Ok(LogPage {
         commits: parse_log(&output.stdout)?,
         has_more: false,
+        next_cursor: None,
     })
 }
 

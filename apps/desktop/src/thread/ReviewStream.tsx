@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { CheckSquare, ChevronRight, FileCheck, MinusSquare, Search, Square } from "lucide-react";
+import { useQueries } from "@tanstack/react-query";
+import { CheckSquare, ChevronRight, FileCheck, Folder, MinusSquare, Search, Square } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { SegmentedControl, type SegmentOption } from "../components/SegmentedControl";
 import { useVirtualRows } from "../components/useVirtualRows";
-import { useFileDiffs, useStaging, useSetCommitIdentity, type DiffRequest, type StagingRequest } from "../services/queries";
+import { ipc } from "../services/ipc";
+import { queryKeys, useFileDiffs, useStaging, useSetCommitIdentity, type DiffRequest, type StagingRequest } from "../services/queries";
 import { ConflictResolver } from "./ConflictResolver";
 import { OperationBanner } from "./OperationBanner";
-import type { DiffHunk, FileDiff, FileStatus, StatusSnapshot, WorkingDiffSide } from "../services/types";
+import type { DiffHunk, FileDiff, FileStatus, StatusSnapshot, UntrackedDirectory, WorkingDiffSide } from "../services/types";
 import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 import {
@@ -42,9 +44,13 @@ export const EXPAND_ALL_LIMIT = 100;
 
 type StreamRow =
   | { kind: "group"; group: NavigatorGroup; count: number }
-  | { kind: "file"; file: FileStatus; expanded: boolean; position: number; setSize: number }
+  | { kind: "file"; file: FileStatus; expanded: boolean; position: number; setSize: number; nested?: boolean }
   | { kind: "message"; path: string; text: string }
   | { kind: "diff"; path: string; row: CanvasRow };
+
+function isUntrackedFolder(file: FileStatus): boolean {
+  return file.unstaged === "untracked" && file.path.endsWith("/");
+}
 
 interface PendingDiscard {
   title: string;
@@ -94,9 +100,10 @@ export function ReviewStream({
   const setLayout = useUi((state) => state.setReviewLayout);
   const ignoreWhitespace: boolean = useUi((state) => state.reviewIgnoreWhitespace);
   const setIgnoreWhitespace = useUi((state) => state.setReviewIgnoreWhitespace);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() =>
-    new Set(status.files.length <= 4 ? status.files.map((f) => f.path) : status.files.slice(0, 1).map((f) => f.path)),
-  );
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+    const expandable = status.files.filter((f) => !isUntrackedFolder(f));
+    return new Set(expandable.length <= 4 ? expandable.map((f) => f.path) : expandable.slice(0, 1).map((f) => f.path));
+  });
   const [selection, setSelection] = useState<ReadonlyMap<string, ReadonlySet<number>>>(new Map());
   const [activeHunk, setActiveHunk] = useState<number>(-1);
   const [discard, setDiscard] = useState<PendingDiscard | null>(null);
@@ -109,13 +116,68 @@ export function ReviewStream({
   const container = useRef<HTMLDivElement>(null);
 
   const files: FileStatus[] = useMemo(() => status.files.filter((file) => matchesFilter(file, filter)), [status.files, filter]);
-  const requests: DiffRequest[] = useMemo(
-    () =>
-      files
-        .filter((file) => expanded.has(file.path))
-        .map((file) => ({ path: file.path, originalPath: file.originalPath, sides: sidesOf(file) })),
+  const openFolders: FileStatus[] = useMemo(
+    () => files.filter((file) => isUntrackedFolder(file) && expanded.has(file.path)),
     [files, expanded],
   );
+  const folderQueries = useQueries({
+    queries: openFolders.map((folder) => ({
+      queryKey: queryKeys.untrackedDir(repositoryId, folder.path),
+      queryFn: () => ipc.listUntrackedDir(repositoryId, folder.path),
+      staleTime: 5_000,
+      gcTime: 60_000,
+    })),
+  });
+  const folderDataKey: string = folderQueries.map((q) => q.dataUpdatedAt).join(",");
+  const folderStatusKey: string = folderQueries.map((q) => q.status).join(",");
+
+  const folderContentsByPath = useMemo(() => {
+    const map: Map<string, { files: FileStatus[]; truncated: boolean; loading: boolean; error: string | null }> = new Map();
+    openFolders.forEach((folder, index) => {
+      const result = folderQueries[index];
+      if (result?.data !== undefined) {
+        const listing: UntrackedDirectory = result.data;
+        map.set(folder.path, {
+          files: listing.files.map((childPath) => ({
+            path: childPath,
+            originalPath: null,
+            staged: null,
+            unstaged: "untracked",
+            conflicted: false,
+          })),
+          truncated: listing.truncated,
+          loading: false,
+          error: null,
+        });
+      } else if (result?.isError === true) {
+        map.set(folder.path, { files: [], truncated: false, loading: false, error: result.error.message });
+      } else {
+        map.set(folder.path, { files: [], truncated: false, loading: true, error: null });
+      }
+    });
+    return map;
+    // folderQueries identity changes every render; keys track actual data/status updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFolders, folderDataKey, folderStatusKey]);
+
+  const requests: DiffRequest[] = useMemo(() => {
+    const out: DiffRequest[] = [];
+    for (const file of files) {
+      if (!expanded.has(file.path)) continue;
+      if (isUntrackedFolder(file)) {
+        const entry = folderContentsByPath.get(file.path);
+        if (entry === undefined) continue;
+        for (const child of entry.files) {
+          if (expanded.has(child.path)) {
+            out.push({ path: child.path, originalPath: null, sides: sidesOf(child) });
+          }
+        }
+      } else {
+        out.push({ path: file.path, originalPath: file.originalPath, sides: sidesOf(file) });
+      }
+    }
+    return out;
+  }, [files, expanded, folderContentsByPath]);
   const results = useFileDiffs(repositoryId, requests, ignoreWhitespace);
   const resultsDataKey: string = results.map((r) => r.dataUpdatedAt).join(",");
   const resultsStatusKey: string = results.map((r) => r.status).join(",");
@@ -143,6 +205,24 @@ export function ReviewStream({
 
   const rows: StreamRow[] = useMemo(() => {
     const out: StreamRow[] = [];
+    const appendFileDiff = (file: FileStatus): void => {
+      if (file.conflicted) {
+        out.push({ kind: "message", path: file.path, text: "Open the resolver (Enter or Resolve…) to choose between both sides." });
+        return;
+      }
+      const entry = diffsByPath.get(file.path);
+      if (entry === undefined || entry.loading) {
+        out.push({ kind: "message", path: file.path, text: "Reading the diff…" });
+        return;
+      }
+      // A side that failed to load does not hide the side that did.
+      for (const row of buildCanvasRows(entry.diffs, layout)) out.push({ kind: "diff", path: file.path, row });
+      if (entry.error !== null) {
+        const what: string = entry.diffs.length > 0 ? "the other side of the diff" : "the diff";
+        out.push({ kind: "message", path: file.path, text: `Could not read ${what}: ${entry.error}` });
+      }
+    };
+
     for (const group of GROUPS) {
       const members: FileStatus[] = files.filter((file) => groupOf(file) === group);
       if (members.length === 0) continue;
@@ -151,25 +231,42 @@ export function ReviewStream({
         const isOpen: boolean = expanded.has(file.path);
         out.push({ kind: "file", file, expanded: isOpen, position: index + 1, setSize: members.length });
         if (!isOpen) return;
-        if (file.conflicted) {
-          out.push({ kind: "message", path: file.path, text: "Open the resolver (Enter or Resolve…) to choose between both sides." });
+        if (isUntrackedFolder(file)) {
+          const folderEntry = folderContentsByPath.get(file.path);
+          if (folderEntry === undefined || folderEntry.loading) {
+            out.push({ kind: "message", path: file.path, text: "Listing folder contents…" });
+            return;
+          }
+          if (folderEntry.error !== null) {
+            out.push({ kind: "message", path: file.path, text: `Could not list folder: ${folderEntry.error}` });
+            return;
+          }
+          folderEntry.files.forEach((child, childIndex) => {
+            const childOpen: boolean = expanded.has(child.path);
+            out.push({
+              kind: "file",
+              file: child,
+              expanded: childOpen,
+              position: childIndex + 1,
+              setSize: folderEntry.files.length,
+              nested: true,
+            });
+            if (childOpen) appendFileDiff(child);
+          });
+          if (folderEntry.truncated) {
+            out.push({
+              kind: "message",
+              path: file.path,
+              text: `Showing first ${folderEntry.files.length.toLocaleString()} untracked files in this folder.`,
+            });
+          }
           return;
         }
-        const entry = diffsByPath.get(file.path);
-        if (entry === undefined || entry.loading) {
-          out.push({ kind: "message", path: file.path, text: "Reading the diff…" });
-          return;
-        }
-        // A side that failed to load does not hide the side that did.
-        for (const row of buildCanvasRows(entry.diffs, layout)) out.push({ kind: "diff", path: file.path, row });
-        if (entry.error !== null) {
-          const what: string = entry.diffs.length > 0 ? "the other side of the diff" : "the diff";
-          out.push({ kind: "message", path: file.path, text: `Could not read ${what}: ${entry.error}` });
-        }
+        appendFileDiff(file);
       });
     }
     return out;
-  }, [files, expanded, layout, diffsByPath]);
+  }, [files, expanded, layout, diffsByPath, folderContentsByPath]);
 
   // The canvas is as wide as the longest shown line, so long lines scroll
   // horizontally with their row background and file rows stay in view.
@@ -280,12 +377,19 @@ export function ReviewStream({
   const discardFile = (file: FileStatus): void =>
     setDiscard(
       file.unstaged === "untracked"
-        ? {
-            title: "Delete this untracked file?",
-            body: `${file.path} has never been committed. It will be deleted from disk and cannot be recovered from Git.`,
-            confirmLabel: "Delete file",
-            request: { kind: "discard", paths: [file.path] },
-          }
+        ? isUntrackedFolder(file)
+          ? {
+              title: "Delete this untracked folder?",
+              body: `${file.path} and the untracked files inside it have never been committed. They will be deleted from disk and cannot be recovered from Git.`,
+              confirmLabel: "Delete folder",
+              request: { kind: "discard", paths: [file.path] },
+            }
+          : {
+              title: "Delete this untracked file?",
+              body: `${file.path} has never been committed. It will be deleted from disk and cannot be recovered from Git.`,
+              confirmLabel: "Delete file",
+              request: { kind: "discard", paths: [file.path] },
+            }
         : {
             title: "Discard the unstaged changes in this file?",
             body: `${file.path} will be reverted to its staged version${file.staged !== null ? " (staged changes are kept)" : ""}. Unstaged changes cannot be recovered from Git.`,
@@ -575,6 +679,13 @@ export function ReviewStream({
           )}
         </div>
       )}
+      {status.truncated === true && (
+        <div style={{ paddingLeft: inset }} className="shrink-0 pr-5 pb-2">
+          <p role="status" className="text-xs text-clay-text font-medium">
+            Showing partial status: the repository status output exceeded the size limit.
+          </p>
+        </div>
+      )}
 
       <div
         ref={container}
@@ -712,7 +823,20 @@ function StreamRowView(props: StreamRowViewProps): ReactNode {
       </div>
     );
   }
-  if (row.kind === "file") return <FileRow {...props} file={row.file} expanded={row.expanded} position={row.position} setSize={row.setSize} id={id} active={active} />;
+  if (row.kind === "file") {
+    return (
+      <FileRow
+        {...props}
+        file={row.file}
+        expanded={row.expanded}
+        position={row.position}
+        setSize={row.setSize}
+        nested={row.nested === true}
+        id={id}
+        active={active}
+      />
+    );
+  }
 
   const { path, row: canvas } = row;
   const indent: number = inset + DIFF_INDENT;
@@ -792,6 +916,7 @@ function FileRow({
   expanded,
   position,
   setSize,
+  nested,
   active,
   busy,
   onSelectFile,
@@ -799,31 +924,38 @@ function FileRow({
   onToggleExpanded,
   onToggleStage,
   onDiscardFile,
-}: StreamRowViewProps & { file: FileStatus; expanded: boolean; position: number; setSize: number }) {
+}: StreamRowViewProps & { file: FileStatus; expanded: boolean; position: number; setSize: number; nested: boolean }) {
+  const folder: boolean = isUntrackedFolder(file);
   const kind = displayKind(file);
   const meta = kind === null ? null : CHANGE_LABELS[kind];
   const { name, directory } = splitPath(file.path);
   const staged: boolean = file.staged !== null && !file.conflicted;
   const changed: boolean = file.unstaged !== null && !file.conflicted;
   const partiallyStaged = isPartiallyStaged(file);
-  const stemWidth: number = Math.max(0, inset - headLaneX - 8);
+  const rowInset: number = nested ? inset + 20 : inset;
+  const stemWidth: number = Math.max(0, rowInset - headLaneX - 8);
+  const folderSummary: string | null = folder
+    ? file.untrackedCount !== undefined
+      ? `new folder, ${file.untrackedCount.toLocaleString()}${file.untrackedCountCapped === true ? "+" : ""} file${file.untrackedCount === 1 ? "" : "s"}`
+      : "new folder"
+    : null;
 
   return (
     <div
       id={id}
       role="treeitem"
-      aria-level={1}
+      aria-level={nested ? 2 : 1}
       aria-expanded={expanded}
       aria-selected={active}
       aria-posinset={position}
       aria-setsize={setSize}
-      aria-label={`${file.path}, ${meta?.label ?? "changed"}, ${stagingState(file)}`}
+      aria-label={`${file.path}, ${folderSummary ?? meta?.label ?? "changed"}, ${stagingState(file)}`}
       onClick={() => {
         onSelectFile(file);
         if (file.conflicted) onResolve(file);
         else onToggleExpanded(file.path);
       }}
-      style={{ ...style, paddingLeft: inset }}
+      style={{ ...style, paddingLeft: rowInset }}
       className={`group relative flex cursor-default items-center gap-2 pr-5 font-sans transition-colors ${
         active ? "bg-selection-strong font-medium" : "hover:bg-hover/80"
       }`}
@@ -882,9 +1014,15 @@ function FileRow({
       />
 
       <span className="flex min-w-0 flex-1 items-baseline gap-2">
-        <span className="max-w-[65%] shrink-0 truncate font-mono text-xs font-semibold text-fg">
-          {name}
+        <span className="flex max-w-[65%] shrink-0 items-center gap-1.5 truncate font-mono text-xs font-semibold text-fg">
+          {folder && <Folder aria-hidden className="size-3.5 shrink-0 text-success" />}
+          <span className="truncate">{folder ? `${name}/` : name}</span>
         </span>
+        {folderSummary !== null && (
+          <span className="shrink-0 rounded bg-elevated border border-border px-1.5 py-0.2 font-mono text-2xs text-fg-muted">
+            {folderSummary}
+          </span>
+        )}
         <span className="min-w-0 truncate font-mono text-2xs text-fg-muted" dir="rtl">
           <bdi dir="ltr">{directory}</bdi>
         </span>

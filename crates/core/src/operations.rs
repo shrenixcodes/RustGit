@@ -54,6 +54,9 @@ pub struct OperationFinished {
     pub repository_id: Option<i64>,
     pub outcome: OperationOutcome,
     pub error: Option<CommandError>,
+    /// True when a fetch completed with no ref updates.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// Response of every `start_*` command.

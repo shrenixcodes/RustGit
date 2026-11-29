@@ -11,11 +11,12 @@ use rustgit_core::{CommandResult, Database, RepositoryEntry, owning_repository};
 use rustgit_git_engine::{
     ChangeTotals, CommandRecord, CommitContext, CreatedCommit, DEFAULT_CONTEXT_LINES, DiffRequest,
     DiffSide, FileDiff, GitExecutor, GitResult, HunkAction, HunkRequest, StatusSnapshot,
+    UntrackedDirectory,
 };
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
-use crate::state::{AppState, blocking};
+use crate::state::{AppState, blocking, schedule_commit_graph};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +77,24 @@ where
 
 pub(crate) fn repository_root(database: &Database, id: i64) -> CommandResult<PathBuf> {
     Ok(PathBuf::from(database.get_repository(id)?.path))
+}
+
+#[tauri::command]
+pub async fn list_untracked_dir(
+    state: State<'_, AppState>,
+    id: i64,
+    path: String,
+    limit: Option<u32>,
+) -> CommandResult<UntrackedDirectory> {
+    read(&state, id, move |git, root| {
+        rustgit_git_engine::list_untracked_directory(
+            git,
+            root,
+            &path,
+            limit.unwrap_or(rustgit_git_engine::status::MAX_UNTRACKED_DIR_LIST),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -220,6 +239,7 @@ pub async fn set_commit_identity(
 
 #[tauri::command]
 pub async fn create_commit(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
     message: String,
@@ -228,7 +248,7 @@ pub async fn create_commit(
     let _guard = state.locks.write(id).await;
     let git: GitExecutor = state.git.clone();
     let database: Arc<Database> = Arc::clone(&state.database);
-    blocking(move || {
+    let result: CommitResult = blocking(move || {
         let root: PathBuf = repository_root(&database, id)?;
         let created: CreatedCommit =
             rustgit_git_engine::create_commit(&git, &root, &message, amend)?;
@@ -238,7 +258,9 @@ pub async fn create_commit(
             status: rustgit_git_engine::read_status(&git, &root)?,
         })
     })
-    .await
+    .await?;
+    schedule_commit_graph(&app, id);
+    Ok(result)
 }
 
 /// A command record attributed to the registered repository it ran in.

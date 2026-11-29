@@ -51,6 +51,9 @@ pub fn run() {
             let prompts: Arc<PendingPrompts> = Arc::new(PendingPrompts::default());
             let git: GitExecutor = GitExecutor::new(resolve_git());
             let store: Arc<dyn TokenStore> = Arc::new(KeychainStore);
+            std::thread::spawn(|| {
+                rustgit_core::cleanup_old_installers();
+            });
             let git: GitExecutor = match start_credential_broker(app.handle(), &prompts, &store) {
                 Ok(environment) => git.with_env(environment),
                 Err(error) => {
@@ -102,6 +105,7 @@ pub fn run() {
             commands::repositories::set_repository_pinned,
             commands::repositories::remove_repository,
             commands::repositories::repository_status,
+            commands::changes::list_untracked_dir,
             commands::changes::stage_paths,
             commands::changes::unstage_paths,
             commands::changes::stage_all,

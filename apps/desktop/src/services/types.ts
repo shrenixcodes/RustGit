@@ -89,6 +89,14 @@ export interface FileStatus {
   staged: ChangeKind | null;
   unstaged: ChangeKind | null;
   conflicted: boolean;
+  /** Present for collapsed untracked folders (`path` ending in `/`): bounded file count. */
+  untrackedCount?: number;
+  untrackedCountCapped?: boolean;
+}
+
+export interface UntrackedDirectory {
+  files: string[];
+  truncated: boolean;
 }
 
 export interface BranchStatus {
@@ -105,6 +113,7 @@ export interface StatusSnapshot {
   branch: BranchStatus;
   files: FileStatus[];
   inProgress: InProgress;
+  truncated?: boolean;
 }
 
 export interface CommandRecord {
@@ -224,6 +233,7 @@ export interface LogCommit {
 export interface LogPage {
   commits: LogCommit[];
   hasMore: boolean;
+  nextCursor?: string[];
 }
 
 export interface CommitFile {
@@ -384,6 +394,7 @@ export interface OperationFinishedEvent {
   repositoryId: number | null;
   outcome: "succeeded" | "failed" | "cancelled";
   error: CommandError | null;
+  unchanged?: boolean;
 }
 
 // --- Stash and worktrees (contract C-2) -------------------------------------
@@ -427,4 +438,5 @@ export type ChangeScope = "worktree" | "index" | "refs" | "head" | "config";
 export interface RepositoryChangedEvent {
   repositoryId: number;
   scopes: ChangeScope[];
+  worktreePaths?: string[] | null;
 }

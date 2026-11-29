@@ -3,7 +3,7 @@
 use crate::github::Http;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_REPOSITORY: &str = "shrenixcodes/RustGit";
@@ -181,18 +181,46 @@ pub fn validate_update_source(
     }
 }
 
+/// Directory used to stage downloaded update installers.
+fn update_folder() -> PathBuf {
+    std::env::temp_dir().join("rustgit-update")
+}
+
+/// Removes previously downloaded update installers from the temp directory.
+pub fn cleanup_old_installers() {
+    cleanup_installers_in(&update_folder());
+}
+
+fn cleanup_installers_in(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path: PathBuf = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 /// Compares bytes with a GitHub asset digest (`sha256:<hex>`).
 pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
+    let actual: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte: &u8| format!("{byte:02x}"))
+        .collect();
+    verify_hex_digest(&actual, digest)
+}
+
+fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError> {
     let Some(expected) = digest.strip_prefix("sha256:") else {
         return Err(UpdaterError::Untrusted(format!(
             "unsupported digest '{digest}'"
         )));
     };
-    let actual: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte: &u8| format!("{byte:02x}"))
-        .collect();
-    if actual.eq_ignore_ascii_case(expected) {
+    if actual_hex.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
         Err(UpdaterError::Untrusted(
@@ -201,7 +229,7 @@ pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
     }
 }
 
-/// Downloads this project's installer to a temp folder, verifies it against
+/// Downloads this project's installer directly to disk, verifies it against
 /// the published checksum when there is one, and starts the installer handoff.
 pub fn apply_update(
     download_url: &str,
@@ -219,26 +247,72 @@ pub fn apply_update(
             "this installer is not supported on this platform".to_owned(),
         ));
     }
+
+    let folder: PathBuf = update_folder();
+    cleanup_installers_in(&folder);
+    std::fs::create_dir_all(&folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
+    let part_file: PathBuf = folder.join(format!("{file_name}.part"));
+    let temp_file: PathBuf = folder.join(file_name);
+
     let response = ureq::get(download_url)
         .call()
         .map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let mut bytes: Vec<u8> = Vec::new();
-    response
-        .into_body()
-        .into_reader()
-        .read_to_end(&mut bytes)
-        .map_err(|e| UpdaterError::Download(e.to_string()))?;
-    if let Some(digest) = digest {
-        verify_digest(&bytes, digest)?;
+    let actual_hex: String =
+        match stream_to_file_with_sha256(response.into_body().into_reader(), &part_file) {
+            Ok(hex) => hex,
+            Err(error) => {
+                let _ = std::fs::remove_file(&part_file);
+                return Err(error);
+            }
+        };
+
+    if let Some(digest) = digest
+        && let Err(error) = verify_hex_digest(&actual_hex, digest)
+    {
+        let _ = std::fs::remove_file(&part_file);
+        return Err(error);
     }
 
-    let folder: PathBuf = std::env::temp_dir().join("rustgit-update");
-    std::fs::create_dir_all(&folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let temp_file: PathBuf = folder.join(file_name);
-    std::fs::write(&temp_file, &bytes).map_err(|e| UpdaterError::Download(e.to_string()))?;
+    if let Err(error) = std::fs::rename(&part_file, &temp_file) {
+        let _ = std::fs::remove_file(&part_file);
+        return Err(UpdaterError::Download(error.to_string()));
+    }
 
     launch_installer(&temp_file)?;
     Ok(())
+}
+
+fn stream_to_file_with_sha256<R: Read>(
+    mut reader: R,
+    destination: &Path,
+) -> Result<String, UpdaterError> {
+    let file =
+        std::fs::File::create(destination).map_err(|e| UpdaterError::Download(e.to_string()))?;
+    let mut writer = BufWriter::new(file);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read: usize = reader
+            .read(&mut buffer)
+            .map_err(|e| UpdaterError::Download(e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        let chunk: &[u8] = &buffer[..read];
+        hasher.update(chunk);
+        writer
+            .write_all(chunk)
+            .map_err(|e| UpdaterError::Download(e.to_string()))?;
+    }
+    writer
+        .flush()
+        .map_err(|e| UpdaterError::Download(e.to_string()))?;
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte: &u8| format!("{byte:02x}"))
+        .collect();
+    Ok(hex)
 }
 
 fn supports_automatic_install(file_name: &str) -> bool {
@@ -360,6 +434,24 @@ mod tests {
         assert!(verify_digest(b"hello", digest).is_ok());
         assert!(verify_digest(b"hello!", digest).is_err());
         assert!(verify_digest(b"hello", "md5:abc").is_err());
+    }
+
+    #[test]
+    fn streams_to_disk_with_sha256_and_cleans_old_installers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old = dir.path().join("RustGit_0.4.0_x64-setup.exe");
+        std::fs::write(&old, b"old").expect("write old");
+        cleanup_installers_in(dir.path());
+        assert!(!old.exists());
+
+        let dest = dir.path().join("installer.part");
+        let hex =
+            stream_to_file_with_sha256(std::io::Cursor::new(b"hello"), &dest).expect("stream");
+        assert_eq!(
+            hex,
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        assert_eq!(std::fs::read(&dest).expect("read"), b"hello");
     }
 
     #[test]

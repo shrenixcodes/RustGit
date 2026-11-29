@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
-import { AUTO_FETCH_INTERVAL_MS, useAutoFetch } from "./network";
+import { AUTO_FETCH_INTERVAL_MS, handleFinished, startOperation, useAutoFetch } from "./network";
 import { ipc } from "./ipc";
 import { useOperations } from "../stores/operations";
 
@@ -57,5 +58,40 @@ describe("useAutoFetch", () => {
 
     vi.advanceTimersByTime(AUTO_FETCH_INTERVAL_MS);
     expect(ipc.startFetch).not.toHaveBeenCalled();
+  });
+
+  it("skips query invalidation when a fetch finishes unchanged and skips diffs when refs change", async () => {
+    const client = new QueryClient();
+    const spy = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
+
+    const opUnchanged = await startOperation({
+      kind: "fetch",
+      label: "Fetch",
+      repositoryId: 7,
+      start: async () => ({ operationId: "op-fetch-unchanged" }),
+      background: true,
+    });
+    handleFinished(
+      { operationId: opUnchanged, repositoryId: 7, outcome: "succeeded", error: null, unchanged: true },
+      client,
+    );
+    expect(spy).not.toHaveBeenCalled();
+
+    const opChanged = await startOperation({
+      kind: "fetch",
+      label: "Fetch",
+      repositoryId: 7,
+      start: async () => ({ operationId: "op-fetch-changed" }),
+      background: true,
+    });
+    handleFinished(
+      { operationId: opChanged, repositoryId: 7, outcome: "succeeded", error: null, unchanged: false },
+      client,
+    );
+    const keys = spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
+    expect(keys).toContain(JSON.stringify(["repositories", 7, "refs"]));
+    expect(keys).toContain(JSON.stringify(["repositories", 7, "log"]));
+    expect(keys).not.toContain(JSON.stringify(["repositories", 7, "diff"]));
+    expect(keys).not.toContain(JSON.stringify(["repositories", 7, "totals"]));
   });
 });

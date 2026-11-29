@@ -34,7 +34,7 @@ pub use error::{GitError, GitErrorKind, GitResult};
 pub use executor::{CancelToken, CappedOutput, CommandRecord, GitExecutor};
 pub use history::{
     CommitDetails, CommitFile, LogCommit, LogPage, LogQuery, commit_details, commit_file_diff,
-    log_page,
+    log_page, refresh_commit_graph,
 };
 pub use index::{discard_paths, stage_all, stage_paths, unstage_all, unstage_paths};
 pub use integrate::{
@@ -49,5 +49,6 @@ pub use refs::{
 };
 pub use repository::{InitOptions, RepositoryLocation, discover, init, init_with_options};
 pub use status::{
-    BranchStatus, ChangeKind, FileStatus, InProgress, StatusSnapshot, in_progress, read_status,
+    BranchStatus, ChangeKind, FileStatus, InProgress, StatusSnapshot, UntrackedDirectory,
+    in_progress, list_untracked_directory, read_status,
 };

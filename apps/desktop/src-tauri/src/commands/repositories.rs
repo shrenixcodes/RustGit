@@ -4,7 +4,7 @@ use std::sync::Arc;
 use rustgit_git_engine::{GitExecutor, RepositoryLocation, StatusSnapshot};
 use tauri::{AppHandle, Emitter, State};
 
-use crate::state::{AppState, blocking};
+use crate::state::{AppState, blocking, schedule_commit_graph};
 use rustgit_core::watcher::ChangeSink;
 use rustgit_core::{CommandError, CommandResult, Database, RepositoryChanged, RepositoryEntry};
 
@@ -61,17 +61,20 @@ pub async fn init_repository(
 /// Validates that a registered repository still exists and marks it as opened.
 #[tauri::command]
 pub async fn open_repository(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<RepositoryEntry> {
     let git: GitExecutor = state.git.clone();
     let database: Arc<Database> = Arc::clone(&state.database);
-    blocking(move || {
+    let entry: RepositoryEntry = blocking(move || {
         let entry: RepositoryEntry = database.get_repository(id)?;
         rustgit_git_engine::discover(&git, Path::new(&entry.path))?;
         Ok(database.touch_repository(id)?)
     })
-    .await
+    .await?;
+    schedule_commit_graph(&app, id);
+    Ok(entry)
 }
 
 #[tauri::command]

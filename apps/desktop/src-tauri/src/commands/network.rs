@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::changes::{read, repository_root, write};
 use super::repositories::register;
-use crate::state::{AppState, blocking};
+use crate::state::{AppState, blocking, schedule_commit_graph};
 
 pub const PROGRESS_EVENT: &str = "operation-progress";
 pub const FINISHED_EVENT: &str = "operation-finished";
@@ -109,7 +109,7 @@ fn start_repository_operation(
         })
         .await;
         drop(read_guard);
-        finish(&app, &state, &task_id, Some(id), result);
+        finish(&app, &state, &task_id, Some(id), result, false);
     });
     OperationStarted { operation_id }
 }
@@ -147,6 +147,7 @@ fn finish<T>(
     operation_id: &str,
     repository_id: Option<i64>,
     result: CommandResult<T>,
+    unchanged: bool,
 ) {
     state.operations.finish(operation_id);
     let (outcome, error) = match result {
@@ -161,6 +162,7 @@ fn finish<T>(
         repository_id,
         outcome,
         error,
+        unchanged,
     };
     if let Err(error) = app.emit(FINISHED_EVENT, payload) {
         tracing::error!(%error, operation_id, "could not emit operation-finished");
@@ -177,17 +179,44 @@ pub fn start_fetch(
     background: Option<bool>,
 ) -> OperationStarted {
     // Background fetches never ask for credentials: they fail quietly instead.
-    start_repository_operation(
-        app,
-        &state,
-        id,
-        OperationKind::Fetch,
-        CancelToken::default(),
-        background != Some(true),
-        Box::new(move |git, root, token, report| {
-            remote::fetch(git, root, remote.as_deref(), prune, token, report)
-        }),
-    )
+    let token: CancelToken = CancelToken::default();
+    let operation_id: String = state.operations.start(token.clone());
+    let task_id: String = operation_id.clone();
+    let interactive: bool = background != Some(true);
+    tauri::async_runtime::spawn(async move {
+        let state: State<'_, AppState> = app.state::<AppState>();
+        let read_guard = state.locks.read(id).await;
+        let git: GitExecutor = if interactive {
+            state.git.clone()
+        } else {
+            state.git.without_prompts()
+        };
+        let database: Arc<Database> = Arc::clone(&state.database);
+        let emitter: AppHandle = app.clone();
+        let progress_id: String = task_id.clone();
+        let result: CommandResult<bool> = blocking(move || {
+            let root: PathBuf = repository_root(&database, id)?;
+            let mut report =
+                progress_reporter(emitter, progress_id, Some(id), OperationKind::Fetch);
+            Ok(remote::fetch_checked(
+                &git,
+                &root,
+                remote.as_deref(),
+                prune,
+                &token,
+                &mut report,
+            )?)
+        })
+        .await;
+        drop(read_guard);
+        let changed: bool = matches!(result, Ok(true));
+        let unchanged: bool = matches!(result, Ok(false));
+        if changed {
+            schedule_commit_graph(&app, id);
+        }
+        finish(&app, &state, &task_id, Some(id), result, unchanged);
+    });
+    OperationStarted { operation_id }
 }
 
 /// Pulls in two phases: the fetch holds only the read lock, so status, diffs
@@ -239,7 +268,10 @@ pub fn start_pull(
                 integrated
             }
         };
-        finish(&app, &state, &task_id, Some(id), result);
+        if result.is_ok() {
+            schedule_commit_graph(&app, id);
+        }
+        finish(&app, &state, &task_id, Some(id), result, false);
     });
     OperationStarted { operation_id }
 }
@@ -347,7 +379,7 @@ pub fn start_clone(
         })
         .await;
         let repository_id: Option<i64> = result.as_ref().ok().copied();
-        finish(&app, &state, &task_id, repository_id, result);
+        finish(&app, &state, &task_id, repository_id, result, false);
     });
     OperationStarted { operation_id }
 }

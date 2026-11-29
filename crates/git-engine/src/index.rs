@@ -74,14 +74,18 @@ pub fn unstage_all(git: &GitExecutor, root: &Path) -> GitResult<()> {
 }
 
 /// Discards unstaged changes: tracked files are restored from the index and
-/// untracked files are deleted. Staged changes are left untouched.
+/// untracked files or directories are deleted. Staged changes are left untouched.
 pub fn discard_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitResult<()> {
     validate_relative_paths(paths)?;
     let status: StatusSnapshot = read_status(git, root)?;
     let (untracked, tracked): (Vec<String>, Vec<String>) =
         paths.iter().cloned().partition(|path: &String| {
             status.files.iter().any(|file: &FileStatus| {
-                &file.path == path && file.unstaged == Some(ChangeKind::Untracked)
+                file.unstaged == Some(ChangeKind::Untracked)
+                    && (&file.path == path
+                        || (file.path.ends_with('/')
+                            && (file.path.trim_end_matches('/') == path
+                                || path.starts_with(&file.path))))
             })
         });
 
@@ -99,10 +103,10 @@ pub fn discard_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
         )?;
     }
     if !untracked.is_empty() {
-        // `git clean` only ever removes untracked files, never tracked ones.
+        // `git clean -d` deletes untracked files and untracked directories, never tracked ones.
         // It has no --pathspec-from-file, so chunk to stay under OS limits.
         for chunk in untracked.chunks(CLEAN_CHUNK) {
-            let mut args: Vec<&str> = vec![LITERAL, "clean", "--force", "--quiet", "--"];
+            let mut args: Vec<&str> = vec![LITERAL, "clean", "--force", "-d", "--quiet", "--"];
             args.extend(chunk.iter().map(String::as_str));
             git.run(root, args, None)?;
         }

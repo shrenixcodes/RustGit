@@ -35,6 +35,7 @@ import type {
   Settings,
   StatusSnapshot,
   ThemePreference,
+  UntrackedDirectory,
   UpdateCheckResult,
 } from "./types";
 
@@ -104,6 +105,8 @@ export const ipc = {
     call("set_repository_pinned", { id, pinned }),
   removeRepository: (id: number): Promise<void> => call("remove_repository", { id }),
   repositoryStatus: (id: number): Promise<StatusSnapshot> => call("repository_status", { id }),
+  listUntrackedDir: (id: number, path: string, limit?: number | null): Promise<UntrackedDirectory> =>
+    call("list_untracked_dir", { id, path, limit: limit ?? null }),
   /** Starts repository-changed events for this repository (max 8 watched). */
   watchRepository: (id: number): Promise<void> => call("watch_repository", { id }),
   unwatchRepository: (id: number): Promise<void> => call("unwatch_repository", { id }),
@@ -154,10 +157,11 @@ export const ipc = {
     skip: number;
     /** 1..2000 */
     limit: number;
+    cursor?: string[] | null;
     search?: LogSearch | null;
     since?: number | null;
     until?: number | null;
-  }): Promise<LogPage> => call("log_page", { revisions: null, search: null, since: null, until: null, ...args }),
+  }): Promise<LogPage> => call("log_page", { revisions: null, cursor: null, search: null, since: null, until: null, ...args }),
   commitDetails: (id: number, oid: string): Promise<CommitDetails> => call("commit_details", { id, oid }),
   commitFileDiff: (args: {
     id: number;

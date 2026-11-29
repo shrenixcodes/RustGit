@@ -8,7 +8,13 @@ export const githubStatusKey = ["github-status"] as const;
 
 /** Whether this build can sign in to GitHub, and the signed-in account if any. */
 export function useGithubStatus(): UseQueryResult<GithubStatus, IpcError> {
-  return useQuery({ queryKey: githubStatusKey, queryFn: ipc.githubStatus, staleTime: 60_000, retry: false });
+  return useQuery({
+    queryKey: githubStatusKey,
+    queryFn: ipc.githubStatus,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
 }
 
 /** Refreshes the account when the background sign-in finishes; `onFinished` receives its result. */

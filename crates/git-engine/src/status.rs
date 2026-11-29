@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -11,6 +10,8 @@ const LITERAL: &str = "--literal-pathspecs";
 pub const MAX_STATUS_BYTES: usize = 2 * 1024 * 1024;
 pub const UNTRACKED_DIR_COUNT_CAP: u32 = 10_000;
 pub const MAX_UNTRACKED_DIR_LIST: u32 = 2_000;
+/// Untracked folders counted per `git ls-files` call, to stay under OS argument limits.
+const UNTRACKED_COUNT_CHUNK: usize = 100;
 
 /// The kind of change recorded for one side (index or working tree) of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -158,16 +159,7 @@ pub fn read_status(git: &GitExecutor, root: &Path) -> GitResult<StatusSnapshot> 
     let mut snapshot: StatusSnapshot =
         parse_porcelain_v2_capped(&output.output.stdout, output.truncated)?;
     snapshot.truncated = output.truncated;
-    for file in &mut snapshot.files {
-        if file.unstaged == Some(ChangeKind::Untracked) && file.path.ends_with('/') {
-            let (count, capped) = count_files_bounded(
-                &root.join(file.path.trim_end_matches('/')),
-                UNTRACKED_DIR_COUNT_CAP,
-            );
-            file.untracked_count = Some(count);
-            file.untracked_count_capped = capped;
-        }
-    }
+    count_untracked_folders(git, root, &mut snapshot.files);
     snapshot.in_progress = in_progress(git, root)?;
     Ok(snapshot)
 }
@@ -214,33 +206,64 @@ pub fn list_untracked_directory(
     Ok(UntrackedDirectory { files, truncated })
 }
 
-fn count_files_bounded(dir: &Path, cap: u32) -> (u32, bool) {
-    let mut queue: VecDeque<PathBuf> = VecDeque::new();
-    queue.push_back(dir.to_path_buf());
-    let mut count: u32 = 0;
-
-    while let Some(current) = queue.pop_front() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if entry.file_name() == ".git" {
+/// Fills in the file counts of collapsed untracked folders. Counts come from
+/// `git ls-files --others --exclude-standard`, so ignored files are left out
+/// and ignored directories are never walked. Output is byte-capped; a folder
+/// whose count may be incomplete is marked capped. Counting is best effort:
+/// if Git fails, the folders are shown without a count.
+fn count_untracked_folders(git: &GitExecutor, root: &Path, files: &mut [FileStatus]) {
+    let mut folders: Vec<(String, usize)> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| {
+            file.unstaged == Some(ChangeKind::Untracked) && file.path.ends_with('/')
+        })
+        .map(|(index, file)| (file.path.clone(), index))
+        .collect();
+    if folders.is_empty() {
+        return;
+    }
+    folders.sort();
+    for chunk in folders.chunks(UNTRACKED_COUNT_CHUNK) {
+        let mut args: Vec<&str> = vec![
+            LITERAL,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ];
+        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
+        let output: CappedOutput = match git.run_capped(root, args, MAX_STATUS_BYTES, &[0]) {
+            Ok(output) => output,
+            Err(error) => {
+                tracing::warn!(%error, "could not count untracked folder contents");
                 continue;
             }
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                queue.push_back(entry.path());
-            } else {
-                count = count.saturating_add(1);
-                if count >= cap {
-                    return (cap, true);
-                }
+        };
+        let mut counts: Vec<u32> = vec![0; chunk.len()];
+        let mut entries = output.output.stdout.split(|byte: &u8| *byte == 0);
+        if output.truncated {
+            // The last entry may be cut off mid-path.
+            let _ = entries.next_back();
+        }
+        for entry in entries.filter(|entry: &&[u8]| !entry.is_empty()) {
+            let entry: std::borrow::Cow<'_, str> = String::from_utf8_lossy(entry);
+            // Folders are disjoint and sorted: the owner is the last one <= entry.
+            let owner: usize =
+                chunk.partition_point(|(folder, _)| folder.as_str() <= entry.as_ref());
+            if let Some(index) = owner.checked_sub(1)
+                && entry.starts_with(chunk[index].0.as_str())
+            {
+                counts[index] = counts[index].saturating_add(1);
             }
         }
+        for ((_, file_index), count) in chunk.iter().zip(counts) {
+            let file: &mut FileStatus = &mut files[*file_index];
+            file.untracked_count = Some(count.min(UNTRACKED_DIR_COUNT_CAP));
+            file.untracked_count_capped = output.truncated || count >= UNTRACKED_DIR_COUNT_CAP;
+        }
     }
-    (count, false)
 }
 
 /// Parses NUL-separated porcelain v2 status output.

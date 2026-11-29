@@ -1,11 +1,18 @@
 //! Filesystem watching for open repositories (`repository-changed`).
 //!
-//! Each non-ignored directory in the working tree is watched non-recursively
-//! (walking directories upfront and skipping `.git` and gitignored directories
-//! at any depth so nested `node_modules` or `target` never allocate OS watch
-//! handles). The per-worktree Git directory (index, HEAD) and the common
-//! directory's refs are watched separately so linked worktrees work. Events
-//! are debounced: 300 ms after the last event, at most 2 s after the first.
+//! On Linux and macOS each non-ignored directory in the working tree is
+//! watched non-recursively (walking directories upfront and skipping `.git`
+//! and gitignored directories at any depth so nested `node_modules` or
+//! `target` never allocate OS watch handles).
+//!
+//! On Windows every watch holds an open directory handle, and an open handle
+//! on a nested directory stops its ancestors from being renamed or deleted.
+//! There the working tree root is watched once, recursively, and events from
+//! ignored directories are dropped by the debouncer's ignore cache.
+//!
+//! The per-worktree Git directory (index, HEAD) and the common directory's
+//! refs are watched separately so linked worktrees work. Events are
+//! debounced: 300 ms after the last event, at most 2 s after the first.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -23,6 +30,8 @@ pub const MAX_DELAY: Duration = Duration::from_secs(2);
 pub const MAX_WATCHED: usize = 8;
 const MAX_EVENT_PATHS: usize = 100;
 const IGNORE_CHECK_BATCH: usize = 256;
+/// Windows watches the root recursively instead of each directory (see the module docs).
+const RECURSIVE_ROOT: bool = cfg!(windows);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,13 +312,21 @@ impl RepositoryWatchers {
         ) = mpsc::channel();
         let mut watcher: RecommendedWatcher = notify::recommended_watcher(sender)?;
 
-        watch_non_ignored_tree(&mut watcher, git, &layout.root, &layout.root)?;
-        watcher.watch(&layout.git_dir, RecursiveMode::NonRecursive)?;
-        if layout.common_dir != layout.git_dir {
+        if RECURSIVE_ROOT {
+            watcher.watch(&layout.root, RecursiveMode::Recursive)?;
+        } else {
+            watch_non_ignored_tree(&mut watcher, git, &layout.root, &layout.root)?;
+        }
+        // A recursive root watch already covers Git directories inside the root.
+        let covered = |path: &Path| RECURSIVE_ROOT && path.starts_with(&layout.root);
+        if !covered(&layout.git_dir) {
+            watcher.watch(&layout.git_dir, RecursiveMode::NonRecursive)?;
+        }
+        if layout.common_dir != layout.git_dir && !covered(&layout.common_dir) {
             watcher.watch(&layout.common_dir, RecursiveMode::NonRecursive)?;
         }
         let refs: PathBuf = layout.common_dir.join("refs");
-        if refs.is_dir() {
+        if refs.is_dir() && !covered(&refs) {
             watcher.watch(&refs, RecursiveMode::Recursive)?;
         }
 
@@ -429,7 +446,8 @@ fn spawn_debouncer(
                             }
                             pending.insert(scope);
                         }
-                        if path.starts_with(&layout.root)
+                        if !RECURSIVE_ROOT
+                            && path.starts_with(&layout.root)
                             && !layout.is_root(path)
                             && path.is_dir()
                             && !matches!(event.kind, EventKind::Remove(_))

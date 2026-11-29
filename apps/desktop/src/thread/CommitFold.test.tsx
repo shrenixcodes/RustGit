@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -6,6 +6,7 @@ import type { IpcError } from "../services/ipc";
 import type { DiffLine, FileDiff } from "../services/types";
 import { ReadOnlyDiff } from "./CommitFold";
 import { renderWithClient } from "../test/renderWithClient";
+import { useUi } from "../stores/ui";
 
 function makeDiff(lineCount: number): UseQueryResult<FileDiff, IpcError> {
   const lines: DiffLine[] = Array.from({ length: lineCount }, (_, index) => ({
@@ -33,6 +34,7 @@ function makeDiff(lineCount: number): UseQueryResult<FileDiff, IpcError> {
 }
 
 describe("ReadOnlyDiff", () => {
+  beforeEach(() => useUi.setState({ reviewLayout: "unified" }));
   afterEach(() => cleanup());
 
   it("renders small diffs completely without a disclosure button", () => {
@@ -61,4 +63,18 @@ describe("ReadOnlyDiff", () => {
     expect(screen.queryByText(/more lines not shown inline/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /more lines/i })).toBeNull();
   }, 30000);
+
+  it("follows and updates the shared diff layout", async () => {
+    useUi.setState({ reviewLayout: "split" });
+    const diff = makeDiff(2);
+    diff.data!.hunks[0]!.lines[0]!.kind = "context";
+    diff.data!.hunks[0]!.lines[0]!.oldLine = 1;
+    renderWithClient(<ReadOnlyDiff diff={diff} />);
+    expect(screen.getAllByText("line-1")).toHaveLength(2);
+    expect(screen.getByRole("radio", { name: "Split" }).getAttribute("aria-checked")).toBe("true");
+
+    await userEvent.click(screen.getByRole("radio", { name: "Unified" }));
+    expect(useUi.getState().reviewLayout).toBe("unified");
+    expect(screen.getAllByText("line-1")).toHaveLength(1);
+  });
 });

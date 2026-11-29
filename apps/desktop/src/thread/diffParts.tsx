@@ -128,9 +128,10 @@ interface SplitHalfProps {
   selectable: boolean;
   onToggle?: (extend: boolean) => void;
   side: "old" | "new";
+  wrap?: boolean;
 }
 
-export function SplitHalf({ refLine, selected, selectable, onToggle, side }: SplitHalfProps) {
+export function SplitHalf({ refLine, selected, selectable, onToggle, side, wrap = false }: SplitHalfProps) {
   if (refLine === null) {
     return <div className={`w-1/2 min-w-0 ${side === "old" ? "border-r border-divider" : ""}`} />;
   }
@@ -145,7 +146,7 @@ export function SplitHalf({ refLine, selected, selectable, onToggle, side }: Spl
     >
       <span aria-hidden className={`w-1 shrink-0 ${selected ? "bg-accent" : ""}`} />
       <span className="w-10 shrink-0 pr-2 text-right text-fg-muted select-none">{number ?? ""}</span>
-      <span data-selectable className="pr-4 text-fg">
+      <span data-selectable className={`pr-4 text-fg ${wrap ? "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]" : ""}`}>
         <LineContent refLine={refLine} />
         {line.noNewlineAtEnd && <span className="ml-2 text-fg-muted">no newline at end</span>}
       </span>

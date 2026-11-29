@@ -4,14 +4,15 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
+import { SegmentedControl, type SegmentOption } from "../components/SegmentedControl";
 import type { IpcError } from "../services/ipc";
 import { useBranchOperation, useCommitDetails, useCommitFileDiff, type BranchOutcome, type BranchRequest } from "../services/queries";
 import type { CommitFile, FileDiff, HeadState, RefEntry } from "../services/types";
 import { CHANGE_LABELS, splitPath } from "../features/changes/changeLabels";
-import { buildCanvasRows, type CanvasRow } from "../features/changes/diffModel";
+import { buildCanvasRows, type CanvasRow, type DiffLayout } from "../features/changes/diffModel";
 import { RefBadges } from "../features/history/RefBadges";
 import { formatAbsolute, formatRelative } from "../features/history/time";
-import { DIFF_ROW, HunkHeader, UnifiedLine } from "./diffParts";
+import { DIFF_ROW, HunkHeader, SplitHalf, UnifiedLine } from "./diffParts";
 import { OutcomeNotice } from "./OutcomeNotice";
 import { useUi } from "../stores/ui";
 
@@ -294,13 +295,19 @@ function InlineDiff({ repositoryId, oid, file }: { repositoryId: number; oid: st
 
 const INITIAL_INLINE_LINES = 250;
 const INLINE_LINE_STEP = 500;
+const DIFF_LAYOUTS: readonly SegmentOption<DiffLayout>[] = [
+  { value: "unified", label: "Unified" },
+  { value: "split", label: "Split" },
+];
 
-/** A read-only unified diff, revealed progressively. */
+/** A read-only diff, revealed progressively in the shared layout. */
 export function ReadOnlyDiff({ diff }: { diff: UseQueryResult<FileDiff, IpcError> }) {
   const data: FileDiff | undefined = diff.data;
+  const layout = useUi((state) => state.reviewLayout);
+  const setLayout = useUi((state) => state.setReviewLayout);
   const rows: CanvasRow[] = useMemo(
-    () => (data === undefined ? [] : buildCanvasRows([{ ...data, side: "unstaged" }], "unified").slice(1)),
-    [data],
+    () => (data === undefined ? [] : buildCanvasRows([{ ...data, side: "unstaged" }], layout).slice(1)),
+    [data, layout],
   );
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_INLINE_LINES);
   useEffect(() => {
@@ -314,12 +321,21 @@ export function ReadOnlyDiff({ diff }: { diff: UseQueryResult<FileDiff, IpcError
   const moreInline: number = rows.length - shown.length;
   return (
     <div className="rg-canvas my-1 overflow-x-auto font-mono text-xs" style={{ lineHeight: `${DIFF_ROW}px` }}>
+      <div className="flex justify-end p-2">
+        <SegmentedControl label="Diff layout" options={DIFF_LAYOUTS} value={layout} onChange={setLayout} />
+      </div>
       {shown.map((row, index) => {
         const style = { height: DIFF_ROW };
         if (row.kind === "note") return <p key={index} className="px-3 font-sans text-sm text-fg-muted">{row.text}</p>;
         if (row.kind === "hunk")
           return <HunkHeader key={index} style={style} indent={8} header={row.hunk.header} side="commit" active={false} selectedCount={0} disabled />;
         if (row.kind === "line") return <UnifiedLine key={index} style={{ minHeight: DIFF_ROW }} indent={0} refLine={row} selected={false} selectable={false} wrap />;
+        if (row.kind === "split") return (
+          <div key={index} className="flex" style={{ minHeight: DIFF_ROW }}>
+            <SplitHalf refLine={row.left} selected={false} selectable={false} side="old" wrap />
+            <SplitHalf refLine={row.right} selected={false} selectable={false} side="new" wrap />
+          </div>
+        );
         return null;
       })}
       {moreInline > 0 && (

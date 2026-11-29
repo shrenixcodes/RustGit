@@ -28,7 +28,7 @@ interface UiState {
   restoreFailure: { repositoryId: number; error: IpcError } | null;
   /** Unsent commit messages per repository, kept while the app runs. */
   commitDrafts: Record<number, CommitDraft>;
-  /** How the loose end shows diffs; kept while it is folded and unfolded again. */
+  /** Diff layout shared by the loose end and read-only diff views. */
   reviewLayout: "unified" | "split";
   reviewIgnoreWhitespace: boolean;
   setReviewLayout: (layout: "unified" | "split") => void;

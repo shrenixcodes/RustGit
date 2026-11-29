@@ -124,8 +124,10 @@ pnpm --filter @rustgit/desktop test:native
 ```
 
 This command expects `target/debug/rustgit.exe` to have been built first. See
-the script's usage comment to test another executable. Linux and macOS builds
-are checked by CI, but do not have equivalent native smoke coverage.
+the script's usage comment to test another executable. It also runs on GitHub's
+Windows runners in CI and before every release (`native-smoke.yml` and
+`release.yml`). Linux and macOS builds are checked by CI, but do not have
+equivalent native smoke coverage.
 
 ## Documentation
 

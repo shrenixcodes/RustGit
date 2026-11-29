@@ -39,8 +39,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app: &mut tauri::App| {
             // RUSTGIT_DATA_DIR isolates state for portable use and automated tests.
-            let data_dir: PathBuf = match std::env::var_os("RUSTGIT_DATA_DIR") {
-                Some(dir) => PathBuf::from(dir),
+            let custom_data_dir: Option<PathBuf> =
+                std::env::var_os("RUSTGIT_DATA_DIR").map(PathBuf::from);
+            let data_dir: PathBuf = match &custom_data_dir {
+                Some(dir) => dir.clone(),
                 None => app.path().app_data_dir()?,
             };
             let database_path: PathBuf = data_dir.join(DATABASE_FILE);
@@ -62,6 +64,20 @@ pub fn run() {
                 prompts,
                 Arc::new(GithubState::new(store)),
             ));
+            if let Some(window_config) = app.config().app.windows.first().cloned() {
+                #[allow(unused_mut)]
+                let mut builder =
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?;
+                if let Some(ref custom_dir) = custom_data_dir {
+                    builder = builder.data_directory(custom_dir.join("webview2"));
+                }
+                #[cfg(all(windows, debug_assertions))]
+                if let Some(args) = smoke_browser_args() {
+                    tracing::debug!(args = %args, "applying smoke browser arguments");
+                    builder = builder.additional_browser_args(&args);
+                }
+                builder.build()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -267,4 +283,14 @@ fn start_credential_broker(
     });
     let broker: AskpassBroker = AskpassBroker::start(handler)?;
     Ok(broker.environment(&helper))
+}
+
+#[cfg(all(windows, debug_assertions))]
+fn smoke_browser_args() -> Option<String> {
+    let port: u16 = std::env::var("RUSTGIT_SMOKE_CDP_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())?;
+    Some(format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port} --remote-allow-origins=*"
+    ))
 }

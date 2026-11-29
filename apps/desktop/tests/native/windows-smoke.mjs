@@ -93,7 +93,8 @@ try {
     env: {
       ...process.env,
       RUSTGIT_DATA_DIR: dataDir,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      RUSTGIT_SMOKE_CDP_PORT: String(CDP_PORT),
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --remote-allow-origins=*`,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -418,8 +419,16 @@ try {
   step(`repository-changed event received (${changed.scopes.join(", ")})`);
 
   await browser.close();
-  // taskkill without /F posts WM_CLOSE, i.e. a normal window close.
-  execFileSync("taskkill", ["/PID", String(app.pid)]);
+  // Post WM_CLOSE directly to the main Tauri window (taskkill /PID can target
+  // Tao/UAC helper windows before the visible "RustGit" window on newer Windows).
+  execFileSync("powershell.exe", [
+    "-NoProfile",
+    "-Command",
+    [
+      "Add-Type @'\nusing System;\nusing System.Runtime.InteropServices;\nusing System.Text;\npublic class WinClose {\n  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);\n  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);\n  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);\n  [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);\n  [DllImport(\"user32.dll\")] public static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);\n  public static bool CloseMain(uint targetPid) {\n    bool posted = false;\n    EnumWindows((hWnd, lp) => {\n      uint pid;\n      GetWindowThreadProcessId(hWnd, out pid);\n      if (pid == targetPid) {\n        var title = new StringBuilder(256);\n        GetWindowTextW(hWnd, title, 256);\n        if (title.ToString() == \"RustGit\") {\n          posted = PostMessageW(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero) || posted;\n        }\n      }\n      return true;\n    }, IntPtr.Zero);\n    return posted;\n  }\n}\n'@",
+      `if (-not [WinClose]::CloseMain(${app.pid})) { throw "Could not find RustGit window for PID ${app.pid}" }`,
+    ].join("\n"),
+  ]);
   const code = await Promise.race([
     exited,
     new Promise((done) => setTimeout(() => done("timeout"), 15_000)),
@@ -440,6 +449,24 @@ try {
   console.error(`SMOKE TEST FAILED: ${error instanceof Error ? error.stack : error}`);
   console.error(`--- application output ---
 ${logs.join("")}--- end ---`);
+  if (app && app.exitCode === null) {
+    try {
+      const diag = execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Process -Filter \"Name = 'msedgewebview2.exe' OR Name = 'rustgit.exe'\" | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List; Get-NetTCPConnection -State Listen | Where-Object LocalPort -ge 9000 | Format-Table LocalAddress, LocalPort, OwningProcess",
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      if (diag.trim()) {
+        console.error(`--- process/port diagnostics ---\n${diag}--- end diagnostics ---`);
+      }
+    } catch {
+      // Best-effort diagnostics only.
+    }
+  }
   if (process.env.RUSTGIT_SMOKE_KEEP_APP_ON_FAILURE === "1") {
     console.error("leaving the application running for diagnostics");
   } else if (app && app.exitCode === null) {

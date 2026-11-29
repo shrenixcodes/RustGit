@@ -46,6 +46,7 @@ jobs:
       - name: Launch and drive the native application
         working-directory: apps/desktop
         env:
+          RUSTGIT_LOG: "info,rustgit_desktop=debug"
           RUSTGIT_SMOKE_KEEP_APP_ON_FAILURE: "1"
         run: node tests/native/windows-smoke.mjs ../../target/debug/rustgit.exe smoke-screenshots
       - name: Diagnose WebView2 on failure

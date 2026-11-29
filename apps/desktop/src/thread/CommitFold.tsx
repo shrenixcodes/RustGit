@@ -15,9 +15,6 @@ import { DIFF_ROW, HunkHeader, UnifiedLine } from "./diffParts";
 import { OutcomeNotice } from "./OutcomeNotice";
 import { useUi } from "../stores/ui";
 
-/** Lines shown inline for one file before the diff is cut (the full diff stays one click away in Git). */
-const INLINE_LINE_LIMIT = 5000;
-
 interface CommitFoldProps {
   repositoryId: number;
   oid: string;
@@ -298,7 +295,7 @@ function InlineDiff({ repositoryId, oid, file }: { repositoryId: number; oid: st
 const INITIAL_INLINE_LINES = 250;
 const INLINE_LINE_STEP = 500;
 
-/** A read-only unified diff, revealed progressively and capped at INLINE_LINE_LIMIT lines. */
+/** A read-only unified diff, revealed progressively. */
 export function ReadOnlyDiff({ diff }: { diff: UseQueryResult<FileDiff, IpcError> }) {
   const data: FileDiff | undefined = diff.data;
   const rows: CanvasRow[] = useMemo(
@@ -313,10 +310,8 @@ export function ReadOnlyDiff({ diff }: { diff: UseQueryResult<FileDiff, IpcError
   if (diff.isPending) return <p className="py-1 pl-5 text-xs text-fg-muted">Reading the diff…</p>;
   if (diff.isError) return <ErrorNotice title="Could not read the diff" error={diff.error} />;
 
-  const maxInline: number = Math.min(rows.length, INLINE_LINE_LIMIT);
-  const shown: CanvasRow[] = rows.slice(0, Math.min(visibleLimit, maxInline));
-  const moreInline: number = maxInline - shown.length;
-  const cappedOverflow: number = rows.length - maxInline;
+  const shown: CanvasRow[] = rows.slice(0, visibleLimit);
+  const moreInline: number = rows.length - shown.length;
   return (
     <div className="rg-canvas my-1 overflow-x-auto font-mono text-xs" style={{ lineHeight: `${DIFF_ROW}px` }}>
       {shown.map((row, index) => {
@@ -331,26 +326,21 @@ export function ReadOnlyDiff({ diff }: { diff: UseQueryResult<FileDiff, IpcError
         <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 font-sans text-xs text-fg-muted">
           <button
             type="button"
-            onClick={() => setVisibleLimit((current) => Math.min(maxInline, current + INLINE_LINE_STEP))}
+            onClick={() => setVisibleLimit((current) => Math.min(rows.length, current + INLINE_LINE_STEP))}
             className="rounded border border-border/80 bg-canvas/70 px-2 py-0.5 text-fg hover:border-accent hover:text-accent transition-colors cursor-pointer"
           >
             Show {Math.min(INLINE_LINE_STEP, moreInline)} more lines ({moreInline} remaining)
           </button>
-          {moreInline > INLINE_LINE_STEP && (
+          {moreInline > INLINE_LINE_STEP && rows.length <= 5000 && (
             <button
               type="button"
-              onClick={() => setVisibleLimit(maxInline)}
+              onClick={() => setVisibleLimit(rows.length)}
               className="rounded border border-border/80 bg-canvas/70 px-2 py-0.5 text-fg-secondary hover:border-accent hover:text-accent transition-colors cursor-pointer"
             >
-              Show all {maxInline} inline
+              Show all {rows.length} inline
             </button>
           )}
         </div>
-      )}
-      {moreInline === 0 && cappedOverflow > 0 && (
-        <p className="px-3 py-1 font-sans text-xs text-fg-muted">
-          {cappedOverflow} more lines not shown inline.
-        </p>
       )}
     </div>
   );

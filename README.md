@@ -34,7 +34,7 @@ A lightweight, fast, cross-platform Git desktop client built with Rust, Tauri 2,
 RustGit is engineered to stay responsive even on dual-core CPUs, 4–8 GB RAM laptops, integrated graphics, and large working trees:
 
 - **Native Tauri 2 footprint:** Uses the platform's system WebView instead of bundling Chromium, with `unsafe_code = "forbid"` workspace lints and size/LTO release optimization (`opt-level = "s"`, `lto = true`, `~3.11 MiB` Windows NSIS installer).
-- **Virtualization & chunked DOM rendering:** Commit rows and loose-end diff lines render inside virtualized windows; read-only commit, compare, and stash diffs load incrementally (`250` rows initially, expanding in chunks up to `5,000` inline) to prevent synchronous DOM stalls.
+- **Virtualization & chunked DOM rendering:** Commit rows and loose-end diff lines render inside virtualized windows; read-only commit, compare, and stash diffs load incrementally (`250` rows initially, then in chunks) to limit synchronous DOM work. Diffs larger than 2 MiB or 20,000 lines are not loaded.
 - **Compositor-friendly visuals:** Transitions stay on transform/opacity without expensive backdrop-blur layers; diff layout, longest-line measurement, and date formatting are memoized and bounded.
 - **Bounded backend captures & smart watching:** `GitExecutor::run_capped` short-circuits oversized modified, untracked, or committed diff streams right past the `2 MiB` / `20,000`-line limit, commit numstat joins use O(1) hash lookups, query caches garbage-collect inactive diffs/history in `60s`–`90s`, and the filesystem watcher batches and FIFO-caches ignore lookups so ignored build directories (`target/`, `node_modules/`) do not spawn Git subprocess storms.
 

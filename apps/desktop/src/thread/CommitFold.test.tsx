@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { IpcError } from "../services/ipc";
@@ -51,4 +51,14 @@ describe("ReadOnlyDiff", () => {
     expect(screen.getByText("line-600")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /more lines/i })).toBeNull();
   });
+
+  it("continues revealing lines beyond the former 5,000-row limit", () => {
+    renderWithClient(<ReadOnlyDiff diff={makeDiff(5001)} />);
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.click(screen.getByRole("button", { name: /more lines/i }));
+    }
+    expect(screen.getByText("line-5001")).toBeTruthy();
+    expect(screen.queryByText(/more lines not shown inline/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /more lines/i })).toBeNull();
+  }, 30000);
 });

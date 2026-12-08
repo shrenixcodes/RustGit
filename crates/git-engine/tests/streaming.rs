@@ -96,3 +96,25 @@ fn committed_tokens_refuse_cancellation() {
     );
     assert!(!CancelToken::uncancellable().cancel());
 }
+
+#[test]
+fn run_capped_kills_child_process_tree_on_truncation() {
+    let repo: TestRepo = TestRepo::new();
+    let started: Instant = Instant::now();
+    // A shell alias spawns a sleeping child that keeps stderr open unless the whole tree is killed.
+    let capped = repo
+        .git
+        .run_capped(
+            &repo.root(),
+            ["-c", "alias.spam=!printf 1234567890; sleep 30", "spam"],
+            4,
+            &[0],
+        )
+        .expect("capped");
+    assert!(capped.truncated);
+    assert_eq!(capped.output.stdout, b"1234");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "child process tree was not killed promptly"
+    );
+}

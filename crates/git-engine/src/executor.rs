@@ -206,7 +206,7 @@ impl GitExecutor {
         let args: Vec<OsString> = collect_args(args);
         let started: Instant = Instant::now();
         let started_at: u64 = unix_millis();
-        let mut child: Child = self.spawn(cwd, &args, false)?;
+        let mut child: Child = self.spawn_with(cwd, &args, false, true)?;
         let stderr_reader: JoinHandle<Vec<u8>> = read_all_in_thread(child.stderr.take());
 
         let mut stdout: Vec<u8> = Vec::new();
@@ -229,7 +229,7 @@ impl GitExecutor {
             drop(pipe);
         }
         if truncated {
-            let _ = child.kill();
+            kill_process_tree(&mut child);
         }
         let status: ExitStatus = child.wait()?;
         let output: Output = Output {
@@ -320,7 +320,8 @@ impl GitExecutor {
     }
 
     /// `own_group` puts the process in a new process group (Unix) so the
-    /// whole tree (remote helpers, ssh) can be killed on cancellation.
+    /// whole tree (remote helpers, ssh, diff filters) can be killed on
+    /// cancellation or truncation.
     fn spawn_with(
         &self,
         cwd: &Path,

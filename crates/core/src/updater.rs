@@ -72,7 +72,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     };
     match (parse(latest), parse(current)) {
         (Some(l), Some(c)) => l > c,
-        _ => latest.trim() != current.trim(),
+        _ => false,
     }
 }
 
@@ -382,6 +382,9 @@ mod tests {
         assert!(is_newer_version("1.0.0", "0.9.9"));
         assert!(!is_newer_version("v0.1.0", "v0.1.0"));
         assert!(!is_newer_version("v0.1.0", "v0.2.0"));
+        assert!(!is_newer_version("nightly", "0.4.70"));
+        assert!(!is_newer_version("canary", "v0.4.70"));
+        assert!(!is_newer_version("", "0.4.70"));
     }
 
     struct MockHttp {

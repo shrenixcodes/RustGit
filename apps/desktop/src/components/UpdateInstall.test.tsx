@@ -13,7 +13,8 @@ const { renderWithClient } = await import("../test/renderWithClient");
 const update = {
   hasUpdate: true, currentVersion: "1.0.0", latestVersion: "1.0.1", releaseNotes: null,
   publishedAt: null, assetName: "setup.exe", downloadUrl: "https://github.com/example/release/setup.exe",
-  assetDigest: null, releaseUrl: "https://github.com/shrenixcodes/RustGit/releases/tag/v1.0.1",
+  assetDigest: "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  releaseUrl: "https://github.com/shrenixcodes/RustGit/releases/tag/v1.0.1",
 };
 
 beforeEach(() => {
@@ -79,6 +80,17 @@ describe("update installation", () => {
     const fallback = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation((command: string, args?: unknown) => command === "check_for_update"
       ? Promise.resolve({ ...update, downloadUrl: null, assetName: null })
+      : command === "open_github_page" ? Promise.resolve() : fallback(command, args));
+    renderUpdateSurfaces();
+    fireEvent.click(await screen.findByRole("button", { name: "View release on GitHub" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("open_github_page", { url: update.releaseUrl }));
+    expect(screen.queryByRole("button", { name: "Install update" })).toBeNull();
+  });
+
+  it("offers the release page when no checksum was published", async () => {
+    const fallback = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => command === "check_for_update"
+      ? Promise.resolve({ ...update, assetDigest: null })
       : command === "open_github_page" ? Promise.resolve() : fallback(command, args));
     renderUpdateSurfaces();
     fireEvent.click(await screen.findByRole("button", { name: "View release on GitHub" }));

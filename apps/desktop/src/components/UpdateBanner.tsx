@@ -44,7 +44,7 @@ export function UpdateBanner() {
       </div>
 
       <div className="flex items-center gap-2">
-        {data.downloadUrl !== null && data.assetName !== null ? (
+        {data.downloadUrl !== null && data.assetName !== null && data.assetDigest !== null ? (
           <Button variant="primary" onClick={handleInstall} disabled={installUpdate.isPending || installUpdate.isSuccess}>
             {installUpdate.isSuccess ? "Closing…" : installUpdate.isPending ? "Preparing installer…" : "Install update"}
           </Button>

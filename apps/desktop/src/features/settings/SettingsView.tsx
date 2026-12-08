@@ -221,7 +221,7 @@ export function SettingsView() {
                     )}
                     {installUpdate.isSuccess && <p role="status">Installer is ready. RustGit will now close.</p>}
                     {releaseError !== null && <p role="alert" className="text-danger text-xs">{releaseError}</p>}
-                    {updateCheck.data.downloadUrl !== null && updateCheck.data.assetName !== null ? (
+                    {updateCheck.data.downloadUrl !== null && updateCheck.data.assetName !== null && updateCheck.data.assetDigest !== null ? (
                       <Button
                         variant="primary"
                         disabled={installUpdate.isPending || installUpdate.isSuccess}

@@ -108,7 +108,8 @@ pub fn check_for_update(
         .map_err(|e| UpdaterError::Protocol(format!("unreadable release json: {e}")))?;
 
     let has_update = is_newer_version(&release.tag_name, current_version);
-    let chosen_asset = pick_asset_for_platform(&release.assets);
+    let chosen_asset = pick_asset_for_platform(&release.assets)
+        .filter(|asset| asset.digest.as_deref().is_some_and(is_supported_digest));
 
     Ok(UpdateCheckResult {
         has_update,
@@ -264,6 +265,12 @@ fn cleanup_installers_in(folder: &Path) {
     }
 }
 
+fn is_supported_digest(digest: &str) -> bool {
+    digest
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Compares bytes with a GitHub asset digest (`sha256:<hex>`).
 pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
     let actual: String = Sha256::digest(bytes)
@@ -289,7 +296,7 @@ fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError>
 }
 
 /// Downloads this project's installer directly to disk, verifies it against
-/// the published checksum when there is one, and starts the installer handoff.
+/// the published SHA-256 checksum, and starts the installer handoff.
 pub fn apply_update(
     http: &dyn Http,
     download_url: &str,
@@ -307,6 +314,12 @@ pub fn apply_update(
             "this installer is not supported on this platform".to_owned(),
         ));
     }
+    let Some(digest) = digest.filter(|d| is_supported_digest(d)) else {
+        return Err(UpdaterError::Untrusted(
+            "this update has no published SHA-256 checksum; install it from the release page"
+                .to_owned(),
+        ));
+    };
 
     let folder: PathBuf = update_folder();
     cleanup_installers_in(&folder);
@@ -325,9 +338,7 @@ pub fn apply_update(
         }
     };
 
-    if let Some(digest) = digest
-        && let Err(error) = verify_hex_digest(&actual_hex, digest)
-    {
+    if let Err(error) = verify_hex_digest(&actual_hex, digest) {
         let _ = std::fs::remove_file(&part_file);
         return Err(error);
     }
@@ -633,6 +644,7 @@ mod tests {
     fn checks_update_detection() {
         let json = r#"{
             "tag_name": "v0.2.0",
+            "html_url": "https://github.com/shrenixcodes/RustGit/releases/tag/v0.2.0",
             "body": "New high-performance features",
             "published_at": "2026-11-19T00:00:00Z",
             "assets": [
@@ -653,5 +665,36 @@ mod tests {
             result.release_notes.as_deref(),
             Some("New high-performance features")
         );
+        // Without a published digest, automatic download fields are withheld.
+        assert_eq!(result.download_url, None);
+        assert_eq!(result.asset_name, None);
+        assert_eq!(
+            result.release_url.as_deref(),
+            Some("https://github.com/shrenixcodes/RustGit/releases/tag/v0.2.0")
+        );
+    }
+
+    #[test]
+    fn requires_sha256_checksum_for_automatic_updates() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
+        if cfg!(not(target_os = "linux")) {
+            let file_name = if cfg!(target_os = "macos") {
+                "RustGit_0.2.0.dmg"
+            } else {
+                "RustGit_0.2.0_x64-setup.exe"
+            };
+            let url = format!(
+                "https://github.com/shrenixcodes/RustGit/releases/download/v0.2.0/{file_name}"
+            );
+            let err = apply_update(&http, &url, file_name, None)
+                .expect_err("missing checksum must be rejected");
+            assert!(err.to_string().contains("checksum"));
+            let err_bad = apply_update(&http, &url, file_name, Some("md5:abc"))
+                .expect_err("non-sha256 checksum must be rejected");
+            assert!(err_bad.to_string().contains("checksum"));
+        }
     }
 }

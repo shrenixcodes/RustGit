@@ -126,21 +126,80 @@ pub fn check_for_update(
 }
 
 fn pick_asset_for_platform(assets: &[GitHubReleaseAsset]) -> Option<&GitHubReleaseAsset> {
-    pick_asset_for_os(assets, std::env::consts::OS)
+    pick_asset_for_target(assets, std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn pick_asset_for_os<'a>(
-    assets: &'a [GitHubReleaseAsset],
-    os: &str,
-) -> Option<&'a GitHubReleaseAsset> {
-    match os {
-        "windows" => assets
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchTag {
+    X64,
+    Arm64,
+    X86,
+    Universal,
+    Unspecified,
+}
+
+fn detect_arch_tag(name: &str) -> ArchTag {
+    let stem = name.rsplit_once('.').map_or(name, |(prefix, _)| prefix);
+    let lower = stem.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token: &&str| !token.is_empty())
+        .collect();
+    if tokens.windows(2).any(|pair| pair == ["x86", "64"])
+        || tokens
             .iter()
-            .find(|a| a.name.ends_with(".exe"))
-            .or_else(|| assets.iter().find(|a| a.name.ends_with(".msi"))),
-        "macos" => assets.iter().find(|a| a.name.ends_with(".dmg")),
+            .any(|token| matches!(*token, "x64" | "amd64" | "x8664"))
+    {
+        ArchTag::X64
+    } else if tokens
+        .iter()
+        .any(|token| matches!(*token, "arm64" | "aarch64"))
+    {
+        ArchTag::Arm64
+    } else if tokens
+        .iter()
+        .any(|token| matches!(*token, "x86" | "i686" | "win32"))
+    {
+        ArchTag::X86
+    } else if tokens.contains(&"universal") {
+        ArchTag::Universal
+    } else {
+        ArchTag::Unspecified
+    }
+}
+
+fn extension_rank(name: &str, os: &str) -> Option<u8> {
+    match os {
+        "windows" if name.ends_with(".exe") => Some(0),
+        "windows" if name.ends_with(".msi") => Some(1),
+        "macos" if name.ends_with(".dmg") => Some(0),
         _ => None,
     }
+}
+
+fn arch_rank(tag: ArchTag, target_arch: &str) -> Option<u8> {
+    match (target_arch, tag) {
+        ("x86_64", ArchTag::X64) | ("aarch64", ArchTag::Arm64) | ("x86", ArchTag::X86) => Some(0),
+        (_, ArchTag::Universal) => Some(1),
+        (_, ArchTag::Unspecified) => Some(2),
+        _ => None,
+    }
+}
+
+fn pick_asset_for_target<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<&'a GitHubReleaseAsset> {
+    assets
+        .iter()
+        .filter_map(|asset| {
+            let ext_rank = extension_rank(&asset.name, os)?;
+            let arch_rank = arch_rank(detect_arch_tag(&asset.name), arch)?;
+            Some(((arch_rank, ext_rank), asset))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, asset)| asset)
 }
 
 /// Checks that an installer comes from this project's GitHub releases and
@@ -484,14 +543,55 @@ mod tests {
                 digest: None,
             },
         ];
-        assert!(pick_asset_for_os(&assets, "linux").is_none());
+        assert!(pick_asset_for_target(&assets, "linux", "x86_64").is_none());
         assert_eq!(
-            pick_asset_for_os(&assets, "windows").map(|asset| asset.name.as_str()),
+            pick_asset_for_target(&assets, "windows", "x86_64").map(|asset| asset.name.as_str()),
             Some("RustGit.exe")
         );
         assert_eq!(
-            pick_asset_for_os(&assets, "macos").map(|asset| asset.name.as_str()),
+            pick_asset_for_target(&assets, "macos", "aarch64").map(|asset| asset.name.as_str()),
             Some("RustGit.dmg")
+        );
+    }
+
+    #[test]
+    fn picks_installer_matching_os_and_architecture() {
+        let asset = |name: &str| GitHubReleaseAsset {
+            name: name.to_owned(),
+            browser_download_url: String::new(),
+            digest: None,
+        };
+        let assets = vec![
+            asset("RustGit_0.4.70_arm64-setup.exe"),
+            asset("RustGit_0.4.70_x64_en-US.msi"),
+            asset("RustGit_0.4.70_x64-setup.exe"),
+            asset("RustGit_0.4.70_aarch64.dmg"),
+            asset("RustGit_0.4.70_x64.dmg"),
+        ];
+        assert_eq!(
+            pick_asset_for_target(&assets, "windows", "x86_64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "windows", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_arm64-setup.exe")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "macos", "x86_64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_x64.dmg")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "macos", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_aarch64.dmg")
+        );
+
+        let x64_only = vec![asset("RustGit_0.4.70_x64-setup.exe")];
+        assert!(pick_asset_for_target(&x64_only, "windows", "aarch64").is_none());
+
+        let universal_mac = vec![asset("RustGit_0.4.70_universal.dmg")];
+        assert_eq!(
+            pick_asset_for_target(&universal_mac, "macos", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_universal.dmg")
         );
     }
 

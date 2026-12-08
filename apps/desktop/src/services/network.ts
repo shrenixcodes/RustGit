@@ -45,6 +45,9 @@ export async function startOperation({ kind, label, repositoryId, start, backgro
     throw failure;
   }
   activityIds.set(started.operationId, activityId);
+  if (repositoryId !== null && (kind === "fetch" || kind === "pull")) {
+    lastFetchedAt.set(repositoryId, Date.now());
+  }
   useOperations.getState().started({ operationId: started.operationId, kind, label, repositoryId });
   const early: OperationFinishedEvent | undefined = earlyFinishes.get(started.operationId);
   if (early !== undefined) {
@@ -199,10 +202,23 @@ export function networkActions(repositoryId: number) {
 
 /** Auto-fetch interval: 5 minutes. */
 export const AUTO_FETCH_INTERVAL_MS = 5 * 60 * 1000;
+/** Short delay before the first background fetch after opening a repository. */
+export const AUTO_FETCH_INITIAL_DELAY_MS = 2_000;
+/** Minimum time between automatic fetches for the same repository. */
+export const AUTO_FETCH_MIN_GAP_MS = 60_000;
+
+const lastFetchedAt: Map<number, number> = new Map();
+
+/** Test hook: clears recorded per-repository fetch timestamps. */
+export function resetAutoFetchState(): void {
+  lastFetchedAt.clear();
+}
 
 /**
  * Periodically fetches remotes in the background for the active repository,
- * matching GitHub Desktop parity. Only runs when:
+ * matching GitHub Desktop parity. Also fetches shortly after opening a
+ * repository and when the window returns to focus, throttled by a minimum gap.
+ * Only runs when:
  * 1. An active repository is selected.
  * 2. Window is visible (document.visibilityState === "visible").
  * 3. Browser is online (navigator.onLine).
@@ -216,6 +232,9 @@ export function useAutoFetch(repositoryId: number | null, enabled: boolean = tru
       if (typeof document !== "undefined" && document.hidden) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
 
+      const last: number | undefined = lastFetchedAt.get(repositoryId);
+      if (last !== undefined && Date.now() - last < AUTO_FETCH_MIN_GAP_MS) return;
+
       const operations = useOperations.getState().operations;
       const isBusy = Object.values(operations).some(
         (op) =>
@@ -225,6 +244,7 @@ export function useAutoFetch(repositoryId: number | null, enabled: boolean = tru
       );
       if (isBusy) return;
 
+      lastFetchedAt.set(repositoryId, Date.now());
       // Background: no credential prompts, and a failure (offline, signed out)
       // is logged in Activity without raising the failure badge.
       networkActions(repositoryId)
@@ -232,7 +252,24 @@ export function useAutoFetch(repositoryId: number | null, enabled: boolean = tru
         .catch(() => {});
     };
 
+    const initialTimer = window.setTimeout(maybeFetch, AUTO_FETCH_INITIAL_DELAY_MS);
     const interval = window.setInterval(maybeFetch, AUTO_FETCH_INTERVAL_MS);
-    return () => window.clearInterval(interval);
+    const onFocusOrVisible = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      maybeFetch();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onFocusOrVisible);
+    }
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVisible);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onFocusOrVisible);
+      }
+    };
   }, [repositoryId, enabled]);
 }

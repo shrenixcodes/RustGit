@@ -1,4 +1,4 @@
-> **Historical record:** This document captures an earlier project state. Statuses, branches, findings, and verification results below have not been revalidated for the current release. See the [README](README.md) and current source for present behavior.
+> **Historical record:** This document captures an earlier project state. Statuses, branches, findings, and verification results below have not been revalidated for the current release. See the [README](../README.md) and current source for present behavior.
 
 # Performance
 
@@ -29,4 +29,4 @@ Run `scripts/qa/benchmark-status.ps1 -Tier Small` on an otherwise idle
 machine. The script creates a temporary repository, uses a local Git identity,
 performs no network operations, and deletes its fixture in `finally`.
 
-See [benchmark instructions](docs/benchmarks/README.md).
+See [benchmark instructions](benchmarks/README.md).

@@ -37,6 +37,14 @@ pub struct CredentialRequest {
     pub secret: bool,
 }
 
+/// Payload of the `credential-expired` event when a prompt times out before
+/// the user responds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialExpired {
+    pub request_id: String,
+}
+
 /// Prompts waiting for an answer from the user interface.
 #[derive(Debug, Default)]
 pub struct PendingPrompts {
@@ -68,6 +76,28 @@ impl PendingPrompts {
     pub fn forget(&self, id: &str) {
         if let Ok(mut waiting) = self.waiting.lock() {
             waiting.remove(id);
+        }
+    }
+
+    /// Waits up to `timeout` for an answer, cleaning up the pending entry and
+    /// notifying `on_expired` if no answer arrives in time.
+    pub fn wait_for_answer(
+        &self,
+        id: &str,
+        receiver: Receiver<Option<String>>,
+        timeout: Duration,
+        on_expired: impl FnOnce(CredentialExpired),
+    ) -> Option<String> {
+        let answer = receiver.recv_timeout(timeout);
+        self.forget(id);
+        match answer {
+            Ok(answer) => answer,
+            Err(_) => {
+                on_expired(CredentialExpired {
+                    request_id: id.to_owned(),
+                });
+                None
+            }
         }
     }
 }
@@ -241,6 +271,37 @@ mod tests {
         assert_eq!(receiver.recv().expect("answer"), Some("typed".to_owned()));
         assert!(!pending.answer(&id, None));
         assert!(!pending.answer("credential-unknown", None));
+    }
+
+    #[test]
+    fn expired_prompt_notifies_listener_and_returns_none() {
+        let pending = PendingPrompts::default();
+        let (request_id, receiver) = pending.register();
+        let mut expired_id: Option<String> = None;
+
+        let answer =
+            pending.wait_for_answer(&request_id, receiver, Duration::from_millis(20), |event| {
+                expired_id = Some(event.request_id)
+            });
+
+        assert_eq!(answer, None);
+        assert_eq!(expired_id.as_deref(), Some(request_id.as_str()));
+        assert!(!pending.answer(&request_id, Some("late".to_owned())));
+    }
+
+    #[test]
+    fn answered_prompt_does_not_fire_expiry() {
+        let pending = PendingPrompts::default();
+        let (request_id, receiver) = pending.register();
+        assert!(pending.answer(&request_id, Some("secret".to_owned())));
+        let mut expired = false;
+
+        let answer = pending.wait_for_answer(&request_id, receiver, Duration::from_secs(1), |_| {
+            expired = true;
+        });
+
+        assert_eq!(answer.as_deref(), Some("secret"));
+        assert!(!expired);
     }
 
     #[test]

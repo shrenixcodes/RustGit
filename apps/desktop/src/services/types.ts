@@ -339,6 +339,11 @@ export interface CredentialRequest {
   secret: boolean;
 }
 
+/** Payload of the `credential-expired` event when Git stops waiting for an answer. */
+export interface CredentialExpired {
+  requestId: string;
+}
+
 export interface GithubAccount {
   login: string;
 }

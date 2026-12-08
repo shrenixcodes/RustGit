@@ -18,6 +18,7 @@ use crate::state::AppState;
 
 const DATABASE_FILE: &str = "rustgit.sqlite3";
 const CREDENTIAL_EVENT: &str = "credential-requested";
+const CREDENTIAL_EXPIRED_EVENT: &str = "credential-expired";
 /// How long a credential prompt waits for the user before Git gives up.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -281,9 +282,9 @@ fn start_credential_broker(
             pending.forget(&request_id);
             return None;
         }
-        let answer: Option<String> = receiver.recv_timeout(PROMPT_TIMEOUT).ok().flatten();
-        pending.forget(&request_id);
-        answer
+        pending.wait_for_answer(&request_id, receiver, PROMPT_TIMEOUT, |expired| {
+            let _ = handle.emit(CREDENTIAL_EXPIRED_EVENT, expired);
+        })
     });
     let broker: AskpassBroker = AskpassBroker::start(handler)?;
     Ok(broker.environment(&helper))

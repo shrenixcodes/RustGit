@@ -3,7 +3,7 @@ import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button } from "../components/Button";
 import { ipc } from "../services/ipc";
-import type { CredentialRequest } from "../services/types";
+import type { CredentialExpired, CredentialRequest } from "../services/types";
 
 /** Pieces of Git's prompt text worth showing: the prompt without its trailing ": ". */
 export function promptLabel(prompt: string): string {
@@ -21,18 +21,28 @@ export function CredentialPrompt() {
 
   useEffect(() => {
     let disposed = false;
-    let stop: UnlistenFn | null = null;
+    let stopRequested: UnlistenFn | null = null;
+    let stopExpired: UnlistenFn | null = null;
     void listen<CredentialRequest>("credential-requested", (event) => {
       setQueue((current) => [...current, event.payload]);
     })
       .then((unlisten) => {
         if (disposed) unlisten();
-        else stop = unlisten;
+        else stopRequested = unlisten;
+      })
+      .catch(() => {});
+    void listen<CredentialExpired>("credential-expired", (event) => {
+      setQueue((current) => current.filter((item) => item.requestId !== event.payload.requestId));
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stopExpired = unlisten;
       })
       .catch(() => {});
     return () => {
       disposed = true;
-      stop?.();
+      stopRequested?.();
+      stopExpired?.();
     };
   }, []);
 
@@ -58,6 +68,9 @@ function CredentialDialog({ request, onAnswer }: { request: CredentialRequest; o
     if (typeof element.showModal === "function" && !element.open) element.showModal();
     else element.setAttribute("open", "");
     input.current?.focus();
+    return () => {
+      if (element.open && typeof element.close === "function") element.close();
+    };
   }, []);
 
   const submit = (event: FormEvent): void => {

@@ -176,10 +176,16 @@ pub fn run_helper(arguments: &[String]) -> Option<i32> {
     }
 }
 
+fn contains_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token: &str| token == word)
+}
+
 /// Whether the answer to `prompt` should be hidden while typing.
 pub fn is_secret_prompt(prompt: &str) -> bool {
     let lower: String = prompt.to_ascii_lowercase();
-    lower.contains("password") || lower.contains("passphrase") || lower.contains("pin")
+    lower.contains("password") || lower.contains("passphrase") || contains_word(&lower, "pin")
 }
 
 #[cfg(test)]
@@ -243,7 +249,13 @@ mod tests {
         assert!(is_secret_prompt(
             "Enter passphrase for key '/home/me/.ssh/id_ed25519': "
         ));
+        assert!(is_secret_prompt("Enter PIN for authenticator: "));
+        assert!(is_secret_prompt("PIN: "));
         assert!(!is_secret_prompt("Username for 'https://github.com': "));
+        assert!(!is_secret_prompt(
+            "Username for 'https://shopping.example.com': "
+        ));
+        assert!(!is_secret_prompt("Username for 'https://pinboard.in': "));
     }
 
     #[test]

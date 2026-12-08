@@ -20,6 +20,9 @@ const SERVICE: &str = "RustGit";
 const ACCOUNT: &str = "github-token";
 /// Largest response body read from GitHub.
 const MAX_BODY: u64 = 4 * 1024 * 1024;
+const DOWNLOAD_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GithubError {
@@ -82,11 +85,37 @@ pub trait Http: Send + Sync {
         token: &str,
         body: Option<&str>,
     ) -> Result<(u16, String), GithubError>;
+    /// Streams a response body (such as a release installer) with download timeouts.
+    fn download(&self, url: &str) -> Result<Box<dyn Read + Send>, GithubError>;
 }
 
 /// `ureq`-backed implementation.
 pub struct UreqHttp {
     agent: ureq::Agent,
+}
+
+impl UreqHttp {
+    fn download_with_timeouts(
+        &self,
+        url: &str,
+        header_timeout: Duration,
+        read_timeout: Duration,
+        total_timeout: Duration,
+    ) -> Result<Box<dyn Read + Send>, GithubError> {
+        let response = self
+            .agent
+            .get(url)
+            .config()
+            .http_status_as_error(true)
+            .timeout_connect(Some(header_timeout))
+            .timeout_recv_response(Some(header_timeout))
+            .timeout_per_read(Some(read_timeout))
+            .timeout_global(Some(total_timeout))
+            .build()
+            .call()
+            .map_err(|error| GithubError::Network(error.to_string()))?;
+        Ok(Box::new(response.into_body().into_reader()))
+    }
 }
 
 impl Default for UreqHttp {
@@ -157,6 +186,15 @@ impl Http for UreqHttp {
         }
         .map_err(|error| GithubError::Network(error.to_string()))?;
         read_body(response)
+    }
+
+    fn download(&self, url: &str) -> Result<Box<dyn Read + Send>, GithubError> {
+        self.download_with_timeouts(
+            url,
+            DOWNLOAD_HEADER_TIMEOUT,
+            DOWNLOAD_READ_TIMEOUT,
+            DOWNLOAD_TOTAL_TIMEOUT,
+        )
     }
 }
 
@@ -595,6 +633,10 @@ mod tests {
         ) -> Result<(u16, String), GithubError> {
             Ok(self.api_reply.clone())
         }
+
+        fn download(&self, _url: &str) -> Result<Box<dyn Read + Send>, GithubError> {
+            Ok(Box::new(std::io::empty()))
+        }
     }
 
     fn code() -> DeviceCode {
@@ -729,5 +771,41 @@ mod tests {
         );
         let sample_empty = "github.com:\n    user: testuser\n";
         assert_eq!(parse_oauth_token_from_hosts(sample_empty), None);
+    }
+
+    #[test]
+    fn download_times_out_when_server_stalls() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello");
+                let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            }
+        });
+
+        let http = UreqHttp::default();
+        let url = format!("http://{addr}/installer.exe");
+        let mut reader = http
+            .download_with_timeouts(
+                &url,
+                Duration::from_millis(500),
+                Duration::from_millis(150),
+                Duration::from_secs(2),
+            )
+            .expect("headers arrive");
+        let mut buf = Vec::new();
+        let err = reader
+            .read_to_end(&mut buf)
+            .expect_err("stalled body times out");
+        let _ = done_tx.send(());
+        let _ = server.join();
+        assert!(!buf.is_empty());
+        let _ = err;
     }
 }

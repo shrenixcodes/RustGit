@@ -119,9 +119,15 @@ pub async fn install_update(
             "an update is already being installed",
         ));
     }
+    let http = Arc::clone(&state.github.http);
     let result = blocking(move || {
-        apply_update(&download_url, &asset_name, asset_digest.as_deref())
-            .map_err(|e| CommandError::new(ErrorKind::Internal, e.to_string()))
+        apply_update(
+            http.as_ref(),
+            &download_url,
+            &asset_name,
+            asset_digest.as_deref(),
+        )
+        .map_err(|e| CommandError::new(ErrorKind::Internal, e.to_string()))
     })
     .await;
     if result.is_err() {

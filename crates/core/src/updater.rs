@@ -232,6 +232,7 @@ fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError>
 /// Downloads this project's installer directly to disk, verifies it against
 /// the published checksum when there is one, and starts the installer handoff.
 pub fn apply_update(
+    http: &dyn Http,
     download_url: &str,
     file_name: &str,
     digest: Option<&str>,
@@ -254,17 +255,16 @@ pub fn apply_update(
     let part_file: PathBuf = folder.join(format!("{file_name}.part"));
     let temp_file: PathBuf = folder.join(file_name);
 
-    let response = ureq::get(download_url)
-        .call()
+    let reader = http
+        .download(download_url)
         .map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let actual_hex: String =
-        match stream_to_file_with_sha256(response.into_body().into_reader(), &part_file) {
-            Ok(hex) => hex,
-            Err(error) => {
-                let _ = std::fs::remove_file(&part_file);
-                return Err(error);
-            }
-        };
+    let actual_hex: String = match stream_to_file_with_sha256(reader, &part_file) {
+        Ok(hex) => hex,
+        Err(error) => {
+            let _ = std::fs::remove_file(&part_file);
+            return Err(error);
+        }
+    };
 
     if let Some(digest) = digest
         && let Err(error) = verify_hex_digest(&actual_hex, digest)
@@ -406,6 +406,9 @@ mod tests {
         ) -> Result<(u16, String), crate::github::GithubError> {
             Ok((self.status, self.body.clone()))
         }
+        fn download(&self, _url: &str) -> Result<Box<dyn Read + Send>, crate::github::GithubError> {
+            Ok(Box::new(std::io::empty()))
+        }
     }
 
     #[test]
@@ -492,7 +495,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_install_command_rejects_packages_before_downloading() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
         let error = apply_update(
+            &http,
             "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.deb",
             "RustGit.deb",
             None,
@@ -504,7 +512,12 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_install_command_rejects_linux_packages_before_downloading() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
         let error = apply_update(
+            &http,
             "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.AppImage",
             "RustGit.AppImage",
             None,

@@ -103,7 +103,14 @@ try {
   exited = new Promise((done) => app.on("exit", (code) => done(code)));
 
   const browser = await connect();
-  const page = browser.contexts()[0]?.pages()[0];
+  // The debugging port answers before the WebView has created its page.
+  let page = browser.contexts()[0]?.pages()[0];
+  const pageDeadline = Date.now() + 30_000;
+  while (!page && Date.now() < pageDeadline) {
+    if (app.exitCode !== null) throw new Error(`application exited early with code ${app.exitCode}`);
+    await new Promise((done) => setTimeout(done, 250));
+    page = browser.contexts()[0]?.pages()[0];
+  }
   if (!page) {
     throw new Error("no page found in the WebView");
   }

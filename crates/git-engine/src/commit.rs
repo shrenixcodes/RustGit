@@ -92,14 +92,14 @@ pub fn set_commit_identity(
 ) -> GitResult<CommitContext> {
     if name.chars().any(char::is_control) || email.chars().any(char::is_control) {
         return Err(GitError::InvalidRequest(
-            "Name and email must contain no control characters.".to_owned(),
+            "A name or an email address cannot contain control characters.".to_owned(),
         ));
     }
     let name = name.trim();
     let email = email.trim();
     if name.is_empty() || email.is_empty() {
         return Err(GitError::InvalidRequest(
-            "Name and email must be nonempty and contain no control characters.".to_owned(),
+            "Git needs both a name and an email address.".to_owned(),
         ));
     }
     git.run(root, ["config", "--local", "user.name", name], None)?;
@@ -260,7 +260,7 @@ pub fn create_commit(
 ) -> GitResult<CreatedCommit> {
     if message.trim().is_empty() {
         return Err(GitError::InvalidRequest(
-            "the commit message is empty".to_owned(),
+            "The commit has no message.".to_owned(),
         ));
     }
     ensure_identity(git, root)?;
@@ -275,7 +275,9 @@ pub fn create_commit(
         }
     }
 
-    let mut args: Vec<&str> = vec!["commit", "--file=-"];
+    // The message comes from a form: a line that starts with "#" is text, also
+    // for people whose configuration strips such lines from the editor.
+    let mut args: Vec<&str> = vec!["commit", "--file=-", "--cleanup=whitespace"];
     if amend {
         args.push("--amend");
     }

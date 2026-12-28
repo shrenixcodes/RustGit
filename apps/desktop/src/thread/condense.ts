@@ -39,14 +39,18 @@ export function condenseHistory(commits: readonly GraphCommit[], important: Read
     if (!keep(commit)) continue;
     const parents: string[] = [];
     let hidden = 0;
+    let open = false;
     for (const parent of commit.parents) {
       const target = index.has(parent) ? nearest.get(parent) : undefined;
-      if (target?.oid == null) continue;
+      if (target?.oid == null) {
+        open = true;
+        continue;
+      }
       // Every folded chain counts, even when two chains end at the same kept commit.
       hidden += target.skipped;
       if (!parents.includes(target.oid)) parents.push(target.oid);
     }
-    result.push({ oid: commit.oid, parents, hidden });
+    result.push({ oid: commit.oid, parents, hidden, merge: commit.parents.length > 1, open });
   }
   return result;
 }

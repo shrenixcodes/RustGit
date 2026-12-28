@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { SegmentedControl } from "./SegmentedControl";
 import { Menu } from "./Menu";
-import { ProgressLine } from "../app/ProgressLine";
+import { ProgressSquares } from "../app/ProgressSquares";
 
 afterEach(cleanup);
 
@@ -37,32 +37,20 @@ describe("motion & interactive primitives", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
     const menu = screen.getByRole("menu", { name: "Actions" });
-    expect(menu.className).toContain("rg-popover-anim");
-    expect(menu.className).toContain("origin-top-right");
+    expect(menu.closest(".rg-popover-anim")).not.toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "First action" }));
     expect(run).toHaveBeenCalledTimes(1);
   });
 
-  it("renders indeterminate sweep when ProgressLine has no total counts and smooth width when counting", () => {
-    const base = {
-      operationId: "op-1",
-      kind: "fetch" as const,
-      label: "Fetch origin",
-      repositoryId: 1,
-      cancellable: true,
-      startedAt: 1,
-      finishedAt: null,
-      phase: "counting",
-      progress: null,
-      outcome: "running" as const,
-      error: null,
-    };
-    const { container, rerender } = render(<ProgressLine operation={base} />);
-    expect(container.querySelector(".rg-progress-indeterminate")).not.toBeNull();
+  it("lights squares with what Git counts, and says that nothing is counted yet", () => {
+    const { rerender } = render(<ProgressSquares work={{ label: "Fetch origin", phase: "counting", progress: null }} />);
+    const bar = screen.getByRole("progressbar", { name: "Fetch origin" });
+    expect(bar.getAttribute("aria-valuenow")).toBeNull();
+    expect(bar.querySelector(".rg-run")).not.toBeNull();
 
-    rerender(<ProgressLine operation={{ ...base, progress: { current: 5, total: 10 } }} />);
-    expect(container.querySelector(".rg-progress-indeterminate")).toBeNull();
-    const fill = container.querySelector("[style*='50%']");
-    expect(fill).not.toBeNull();
+    rerender(<ProgressSquares work={{ label: "Fetch origin", phase: "receiving", progress: { current: 5, total: 10 } }} />);
+    expect(bar.getAttribute("aria-valuenow")).toBe("5");
+    expect(bar.querySelector(".rg-run")).toBeNull();
+    expect(bar.querySelector<HTMLElement>(".rg-done")?.style.getPropertyValue("--rg-done")).toBe("50%");
   });
 });

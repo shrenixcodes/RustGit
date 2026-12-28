@@ -18,18 +18,14 @@ const FIELD: char = '\u{1f}';
 const LOG_FORMAT: &str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ct%x1f%s";
 const MAX_PAGE: u32 = 2000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SearchField {
-    Message,
-    Author,
-    Sha,
-}
-
-#[derive(Debug, Clone, Deserialize)]
+/// What a commit has to match, all of it.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct LogSearch {
-    pub text: String,
-    pub field: SearchField,
+    /// Words of the message, in any order. A single word that could be a
+    /// commit id is looked up as one first.
+    pub words: Vec<String>,
+    /// Part of the author's name or email address.
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -65,13 +61,16 @@ pub struct LogPage {
     pub has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<Vec<String>>,
+    /// The history goes on, but this copy of the repository does not have the rest.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
 }
 
 /// Rejects revision arguments that Git could parse as options.
 pub(crate) fn validate_revision(revision: &str) -> GitResult<()> {
     if revision.is_empty() || revision.starts_with('-') || revision.contains('\0') {
         return Err(GitError::InvalidRequest(format!(
-            "'{revision}' is not a valid revision"
+            "'{revision}' cannot be the name of a commit."
         )));
     }
     Ok(())
@@ -94,18 +93,34 @@ pub fn refresh_commit_graph(git: &GitExecutor, root: &Path) -> GitResult<()> {
 }
 
 pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<LogPage> {
+    let mut page: LogPage = read_page(git, root, query)?;
+    let unfiltered: bool = query.search.is_none() && query.since.is_none() && query.until.is_none();
+    if unfiltered && !page.has_more && !page.commits.is_empty() {
+        page.shallow = git
+            .run_text(root, ["rev-parse", "--is-shallow-repository"])
+            .is_ok_and(|answer: String| answer.trim() == "true");
+    }
+    Ok(page)
+}
+
+fn read_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<LogPage> {
     if query.limit == 0 || query.limit > MAX_PAGE {
         return Err(GitError::InvalidRequest(format!(
-            "limit must be between 1 and {MAX_PAGE}"
+            "One page holds between 1 and {MAX_PAGE} commits."
         )));
     }
 
     if let Some(LogSearch {
-        text,
-        field: SearchField::Sha,
+        words,
+        author: None,
     }) = &query.search
+        && let [word] = words.as_slice()
+        && looks_like_id(word)
     {
-        return sha_lookup(git, root, text);
+        let found: LogPage = sha_lookup(git, root, word)?;
+        if !found.commits.is_empty() {
+            return Ok(found);
+        }
     }
 
     let can_use_cursor: bool =
@@ -117,6 +132,7 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
                 commits: Vec::new(),
                 has_more: false,
                 next_cursor: None,
+                shallow: false,
             });
         }
         return log_page_from_cursor(git, root, query.limit, cursor);
@@ -133,12 +149,18 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
         args.push(format!("--skip={}", query.skip));
     }
     if let Some(search) = &query.search {
-        args.push("--regexp-ignore-case".to_owned());
-        args.push("--fixed-strings".to_owned());
-        match search.field {
-            SearchField::Message => args.push(format!("--grep={}", search.text)),
-            SearchField::Author => args.push(format!("--author={}", search.text)),
-            SearchField::Sha => {}
+        args.extend(
+            [
+                "--regexp-ignore-case",
+                "--fixed-strings",
+                // Every word, not any of them.
+                "--all-match",
+            ]
+            .map(str::to_owned),
+        );
+        args.extend(search.words.iter().map(|word| format!("--grep={word}")));
+        if let Some(author) = &search.author {
+            args.push(format!("--author={author}"));
         }
     }
     if let Some(since) = query.since {
@@ -168,6 +190,7 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
                     commits: Vec::new(),
                     has_more: false,
                     next_cursor: None,
+                    shallow: false,
                 });
             }
         }
@@ -191,6 +214,7 @@ pub fn log_page(git: &GitExecutor, root: &Path, query: &LogQuery) -> GitResult<L
         commits,
         has_more,
         next_cursor,
+        shallow: false,
     })
 }
 
@@ -228,13 +252,14 @@ fn log_page_from_cursor(
         commits,
         has_more,
         next_cursor,
+        shallow: false,
     })
 }
 
 fn validate_cursor_oid(token: &str) -> GitResult<()> {
     if !(4..=64).contains(&token.len()) || !token.chars().all(|c: char| c.is_ascii_hexdigit()) {
         return Err(GitError::InvalidRequest(format!(
-            "'{token}' is not a valid log cursor commit id"
+            "'{token}' is not the id of a commit."
         )));
     }
     Ok(())
@@ -357,13 +382,12 @@ fn has_any_ref(git: &GitExecutor, root: &Path) -> GitResult<bool> {
     Ok(!output.stdout.is_empty())
 }
 
-fn sha_lookup(git: &GitExecutor, root: &Path, text: &str) -> GitResult<LogPage> {
-    let prefix: &str = text.trim();
-    if !(4..=64).contains(&prefix.len()) || !prefix.chars().all(|c: char| c.is_ascii_hexdigit()) {
-        return Err(GitError::InvalidRequest(
-            "a commit id search needs 4 to 64 hexadecimal characters".to_owned(),
-        ));
-    }
+fn looks_like_id(word: &str) -> bool {
+    (4..=64).contains(&word.len()) && word.chars().all(|c: char| c.is_ascii_hexdigit())
+}
+
+/// The commit whose id begins with `prefix`; no commits when there is none.
+fn sha_lookup(git: &GitExecutor, root: &Path, prefix: &str) -> GitResult<LogPage> {
     let resolved: std::process::Output = git.run_unchecked(
         root,
         [
@@ -379,6 +403,7 @@ fn sha_lookup(git: &GitExecutor, root: &Path, text: &str) -> GitResult<LogPage> 
             commits: Vec::new(),
             has_more: false,
             next_cursor: None,
+            shallow: false,
         });
     }
     let oid: String = String::from_utf8_lossy(&resolved.stdout).trim().to_owned();
@@ -399,6 +424,7 @@ fn sha_lookup(git: &GitExecutor, root: &Path, text: &str) -> GitResult<LogPage> 
         commits: parse_log(&output.stdout)?,
         has_more: false,
         next_cursor: None,
+        shallow: false,
     })
 }
 

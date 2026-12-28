@@ -24,10 +24,12 @@ export type DiffLayout = "unified" | "split";
 /** Lines longer than this are not compared word by word. */
 const WORD_DIFF_LIMIT = 400;
 
+const inWord = (character: string | undefined): boolean => character !== undefined && /[\p{L}\p{N}_]/u.test(character);
+
 /**
  * Character range that differs between two lines: everything between their
- * common prefix and common suffix. Null when the lines are identical or too
- * long, or when one side is entirely different (then emphasis adds nothing).
+ * common beginning and end, in whole words. Null when the lines are identical
+ * or too long, or when they have nothing in common (then emphasis adds nothing).
  */
 export function changedRange(a: string, b: string): [WordRange, WordRange] | null {
   if (a === b || a.length > WORD_DIFF_LIMIT || b.length > WORD_DIFF_LIMIT) return null;
@@ -41,6 +43,8 @@ export function changedRange(a: string, b: string): [WordRange, WordRange] | nul
   ) {
     suffix += 1;
   }
+  if (inWord(a[prefix]) || inWord(b[prefix])) while (prefix > 0 && inWord(a[prefix - 1])) prefix -= 1;
+  if (inWord(a[a.length - suffix - 1]) || inWord(b[b.length - suffix - 1])) while (suffix > 0 && inWord(a[a.length - suffix])) suffix -= 1;
   if (prefix === 0 && suffix === 0) return null;
   return [
     { start: prefix, end: a.length - suffix },
@@ -108,48 +112,36 @@ function splitRows(side: WorkingDiffSide, hunkIndex: number, refs: readonly Line
   return rows;
 }
 
-/** Builds the canvas rows for the staged and not-staged diffs of one file. */
-export function buildCanvasRows(diffs: ReadonlyArray<FileDiff>, layout: DiffLayout): CanvasRow[] {
-  const rows: CanvasRow[] = [];
-  for (const diff of diffs) {
-    const side = diff.side as WorkingDiffSide;
-    rows.push({ kind: "section", side, added: diff.added, deleted: diff.deleted });
-    if (diff.binary) {
-      rows.push({ kind: "note", side, text: "Binary file: there is no line diff to show." });
-      continue;
-    }
-    if (diff.tooLarge) {
-      rows.push({ kind: "note", side, text: "This diff is larger than 2 MiB or 20 000 lines and is not shown." });
-      continue;
-    }
-    if (diff.hunks.length === 0) {
-      rows.push({ kind: "note", side, text: "No line changes (for example a mode change or an empty file)." });
-      continue;
-    }
-    diff.hunks.forEach((hunk: DiffHunk, hunkIndex: number) => {
-      rows.push({ kind: "hunk", side, hunkIndex, hunk });
-      const refs: LineRef[] = lineRefs(hunk);
-      if (layout === "split") rows.push(...splitRows(side, hunkIndex, refs));
-      else for (const ref of refs) rows.push({ kind: "line", side, hunkIndex, ...ref });
-    });
-  }
+/** Rows of a diff that was shown before: the same objects, so that lines that did not change are not drawn again. */
+const built: WeakMap<FileDiff, Partial<Record<DiffLayout, readonly CanvasRow[]>>> = new WeakMap();
+
+function rowsOf(diff: FileDiff, layout: DiffLayout): readonly CanvasRow[] {
+  const known = built.get(diff) ?? {};
+  built.set(diff, known);
+  return (known[layout] ??= buildRows(diff, layout));
+}
+
+/** A file that is new or gone has one side only: beside it there would be an empty half. */
+const hasTwoSides = ({ hunks }: FileDiff): boolean => hunks.some((hunk) => hunk.oldLines > 0) && hunks.some((hunk) => hunk.newLines > 0);
+
+function buildRows(diff: FileDiff, layout: DiffLayout): CanvasRow[] {
+  const side = diff.side as WorkingDiffSide;
+  const beside: boolean = layout === "split" && hasTwoSides(diff);
+  const rows: CanvasRow[] = [{ kind: "section", side, added: diff.added, deleted: diff.deleted }];
+  if (diff.binary) return [...rows, { kind: "note", side, text: "This is a binary file, so there are no lines to compare." }];
+  if (diff.tooLarge) return [...rows, { kind: "note", side, text: "This diff is larger than 2 MB or 20,000 lines and is not shown." }];
+  if (diff.hunks.length === 0) return [...rows, { kind: "note", side, text: "No lines changed. The file may be empty, or only its permissions changed." }];
+  diff.hunks.forEach((hunk: DiffHunk, hunkIndex: number) => {
+    rows.push({ kind: "hunk", side, hunkIndex, hunk });
+    const refs: LineRef[] = lineRefs(hunk);
+    const lines: CanvasRow[] = beside ? splitRows(side, hunkIndex, refs) : refs.map((ref) => ({ kind: "line", side, hunkIndex, ...ref }));
+    // Not `push(...lines)`: a hunk can have more lines than a call can have arguments.
+    for (const line of lines) rows.push(line);
+  });
   return rows;
 }
 
-/**
- * Longest line, in characters, for sizing the horizontally scrollable canvas.
- * Tabs count as `tabSize` characters, matching how they are rendered.
- */
-export function longestLine(diffs: ReadonlyArray<FileDiff>, tabSize: number = 1): number {
-  let longest = 0;
-  for (const diff of diffs) {
-    for (const hunk of diff.hunks) {
-      for (const line of hunk.lines) {
-        let tabs = 0;
-        if (tabSize > 1) for (const char of line.content) if (char === "\t") tabs += 1;
-        longest = Math.max(longest, line.content.length + tabs * (tabSize - 1));
-      }
-    }
-  }
-  return longest;
+/** Builds the canvas rows for the staged and not-staged diffs of one file. */
+export function buildCanvasRows(diffs: ReadonlyArray<FileDiff>, layout: DiffLayout): CanvasRow[] {
+  return diffs.flatMap((diff) => rowsOf(diff, layout));
 }

@@ -1,207 +1,164 @@
-import { useCallback, useState } from "react";
-import { Check, Copy, ExternalLink, Eye, EyeOff, KeyRound, LogOut, ShieldCheck } from "lucide-react";
+import { useCallback, useState, type FormEvent } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { Button } from "../../components/Button";
+import { Button, IconButton } from "../../components/Button";
+import { CopyButton } from "../../components/CopyButton";
 import { ErrorNotice } from "../../components/ErrorNotice";
+import { Input } from "../../components/Input";
+import { Field } from "../../components/Page";
 import { ipc, toIpcError, type IpcError } from "../../services/ipc";
 import { githubStatusKey, useGithubSignInEvents, useGithubStatus } from "../../services/github";
 import type { GithubDeviceCode, GithubSignInFinished } from "../../services/types";
 
+/** GitHub's form for a new token, with what RustGit needs filled in. */
+const NEW_TOKEN = "https://github.com/settings/tokens/new?scopes=repo&description=RustGit";
+
 /**
  * GitHub sign-in with the device flow: RustGit shows a code, the person
  * enters it on github.com, and the token goes to the operating system's
- * credential store. RustGit never sees the GitHub password.
+ * credential store. RustGit never sees the GitHub password. A build without
+ * a client id takes a token instead.
  */
 export function GithubAccount() {
   const client: QueryClient = useQueryClient();
   const status = useGithubStatus();
   const [code, setCode] = useState<GithubDeviceCode | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [error, setError] = useState<IpcError | null>(null);
-  const [pat, setPat] = useState("");
-  const [patBusy, setPatBusy] = useState(false);
-  const [showPatInput, setShowPatInput] = useState(false);
-  const [revealPat, setRevealPat] = useState(false);
-  const [codeCopied, setCodeCopied] = useState(false);
+  const [failure, setFailure] = useState<{ title: string; error: IpcError } | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [token, setToken] = useState<string>("");
+  const [visible, setVisible] = useState<boolean>(false);
+  const [withToken, setWithToken] = useState<boolean>(false);
 
   const finished = useCallback((result: GithubSignInFinished): void => {
     setCode(null);
-    setFailure(result.error);
+    setFailure(result.error === null ? null : { title: "The sign-in did not finish", error: toIpcError({ kind: "internal", message: result.error }) });
   }, []);
   useGithubSignInEvents(finished);
 
-  const start = async (): Promise<void> => {
-    setError(null);
+  /** Runs a step, and says which one it was when it fails. */
+  const attempt = async (title: string, step: () => Promise<void>): Promise<void> => {
+    setBusy(true);
     setFailure(null);
     try {
+      await step();
+    } catch (cause: unknown) {
+      setFailure({ title, error: toIpcError(cause) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const start = (): Promise<void> =>
+    attempt("Could not start the sign-in", async () => {
       const started: GithubDeviceCode = await ipc.githubStartSignIn();
       setCode(started);
       // Take the person straight to the page where the code is entered.
       void ipc.openGithubPage(started.verification_uri).catch(() => {});
-    } catch (cause: unknown) {
-      setError(toIpcError(cause));
-    }
-  };
-
-  const cancel = async (): Promise<void> => {
+    });
+  const cancel = (): void => {
     setCode(null);
-    await ipc.githubCancelSignIn().catch(() => {});
+    void ipc.githubCancelSignIn().catch(() => {});
   };
-
-  const signOut = async (): Promise<void> => {
-    setError(null);
-    try {
+  const signOut = (): Promise<void> =>
+    attempt("Could not sign out", async () => {
       await ipc.githubSignOut();
       await client.invalidateQueries({ queryKey: githubStatusKey });
-    } catch (cause: unknown) {
-      setError(toIpcError(cause));
-    }
-  };
-
-  const savePat = async (): Promise<void> => {
-    if (!pat.trim()) return;
-    setError(null);
-    setFailure(null);
-    setPatBusy(true);
-    try {
-      await ipc.githubSavePat(pat.trim());
-      setPat("");
-      setShowPatInput(false);
+    });
+  const saveToken = (event: FormEvent): void => {
+    event.preventDefault();
+    if (token.trim() === "" || busy) return;
+    void attempt("The token was not saved", async () => {
+      await ipc.githubSavePat(token.trim());
+      setToken("");
       await client.invalidateQueries({ queryKey: githubStatusKey });
-    } catch (cause: unknown) {
-      setError(toIpcError(cause));
-    } finally {
-      setPatBusy(false);
-    }
-  };
-
-  const copyCode = (val: string) => {
-    void navigator.clipboard?.writeText(val).then(() => {
-      setCodeCopied(true);
-      setTimeout(() => setCodeCopied(false), 2000);
     });
   };
 
-  if (status.isPending) return <p className="text-xs text-fg-muted">Checking GitHub connection…</p>;
+  if (status.isPending) return <p className="rg-late text-fg-muted">Asking GitHub…</p>;
   if (status.isError) {
-    return (
-      <div className="space-y-2">
-        <ErrorNotice title="Could not check the GitHub account" error={status.error} />
-        <Button onClick={() => void status.refetch()}>Retry</Button>
-      </div>
-    );
+    return <ErrorNotice title="Could not check the GitHub account" error={status.error} hint={null} actions={<Button onClick={() => void status.refetch()}>Try again</Button>} />;
   }
 
+  const { account, configured } = status.data;
   return (
-    <div className="space-y-3">
-      {status.data.account !== null ? (
-        <div className="flex items-center justify-between rounded-lg border border-success/30 bg-success/10 p-3 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <div className="flex size-7 items-center justify-center rounded-md bg-success/20 text-success">
-              <ShieldCheck className="size-4" />
-            </div>
-            <div>
-              <p className="text-xs font-medium text-fg">
-                Signed in as <span className="font-mono font-semibold text-fg">@{status.data.account.login}</span>
-              </p>
-              <p className="text-2xs text-fg-muted">Credentials securely stored in system keychain</p>
-            </div>
-          </div>
-          <Button variant="ghost" onClick={() => void signOut()} className="h-7 text-xs text-danger/80 hover:bg-danger/10 hover:text-danger">
-            <LogOut className="size-3 mr-1" />
+    <div className="space-y-4">
+      {account !== null ? (
+        <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1">
+          <p className="mr-auto">
+            Signed in as <strong className="font-bold">{account.login}</strong>
+            <span className="text-fg-muted">, with a token in the credential store of this computer</span>
+          </p>
+          <Button variant="text" disabled={busy} onClick={() => void signOut()}>
             Sign out
           </Button>
         </div>
       ) : code !== null ? (
-        <div role="status" className="rg-notice-anim space-y-3 rounded-lg border border-accent/40 bg-accent/10 p-4 shadow-2xs text-xs">
-          <p className="text-fg-secondary">
-            On{" "}
-            <button
-              type="button"
-              onClick={() => void ipc.openGithubPage(code.verification_uri).catch(() => {})}
-              title="Open in your browser"
-              className="inline-flex items-center gap-1 font-mono font-semibold text-accent underline underline-offset-2 hover:text-accent/80"
-            >
-              {code.verification_uri}
-              <ExternalLink aria-hidden className="size-3" />
-            </button>{" "}
-            enter this code:
+        <div role="status" className="rounded-xl bg-fill px-5 py-4">
+          <p>
+            Enter this code on <span className="font-semibold">{code.verification_uri.replace("https://", "")}</span>, and allow RustGit there.
           </p>
-          <div className="flex items-center gap-3">
-            <span data-selectable className="rounded-lg border border-accent/30 bg-canvas/80 px-4 py-2 font-mono text-lg font-bold tracking-widest text-accent">
+          <p className="mt-2 flex items-center gap-2">
+            <span data-selectable className="font-mono text-2xl font-semibold tracking-[0.08em]">
               {code.user_code}
             </span>
-            <Button variant="secondary" onClick={() => copyCode(code.user_code)}>
-              {codeCopied ? <Check className="size-3 text-success mr-1" /> : <Copy className="size-3 mr-1" />}
-              {codeCopied ? "Copied" : "Copy code"}
-            </Button>
-          </div>
-          <p className="text-2xs text-fg-muted">Waiting for you to approve RustGit on GitHub…</p>
-          <div className="flex items-center gap-2 pt-1">
-            <Button variant="ghost" onClick={() => void cancel()} className="h-7 text-xs">
+            <CopyButton value={code.user_code} label="Copy the code" />
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <Button onClick={() => void ipc.openGithubPage(code.verification_uri).catch(() => {})}>Open the page again</Button>
+            <Button variant="text" onClick={cancel}>
               Cancel
             </Button>
+            <span className="ml-2 text-fg-muted">Waiting for GitHub…</span>
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
-          <p className="text-2xs text-fg-muted leading-relaxed">
-            RustGit automatically connects to logins detected on your machine from GitHub CLI, Git Credential Manager, or GitHub Desktop.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {status.data.configured && (
-              <Button variant="primary" onClick={() => void start()}>
-                <ExternalLink className="size-3.5 mr-1" />
-                Sign in with browser
+        <>
+          {configured && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="primary" disabled={busy} onClick={() => void start()}>
+                Sign in with the browser
               </Button>
-            )}
-            <Button variant={status.data.configured ? "ghost" : "primary"} onClick={() => setShowPatInput((prev) => !prev)}>
-              <KeyRound className="size-3.5 mr-1" />
-              {showPatInput ? "Cancel token entry" : "Use Personal Access Token"}
-            </Button>
-          </div>
-          {showPatInput && (
-            <form
-              onSubmit={(event) => {
-                event.preventDefault();
-                void savePat();
-              }}
-              className="rg-notice-anim space-y-2 rounded-lg border border-border/80 bg-canvas/60 p-3.5 text-xs shadow-2xs"
-            >
-              <label htmlFor="github-pat-input" className="block text-2xs font-semibold uppercase tracking-wider text-fg-secondary">
-                Personal Access Token (classic or fine-grained)
-              </label>
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 flex-1 items-center gap-1 rounded-lg border border-border/80 bg-canvas px-2.5 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30">
-                  <input
-                    id="github-pat-input"
-                    type={revealPat ? "text" : "password"}
-                    value={pat}
-                    onChange={(e) => setPat(e.target.value)}
-                    placeholder="ghp_... or github_pat_..."
-                    className="h-full min-w-0 flex-1 bg-transparent font-mono text-xs text-fg focus:outline-none"
-                    disabled={patBusy}
+              {!withToken && (
+                <Button variant="text" onClick={() => setWithToken(true)}>
+                  Use a token instead
+                </Button>
+              )}
+            </div>
+          )}
+          {(withToken || !configured) && (
+            <form onSubmit={saveToken} aria-label="Sign in with a token">
+              <div className="flex max-w-[720px] items-end gap-2">
+                <Field label="GitHub token" className="min-w-0 flex-1">
+                  <Input
+                    type={visible ? "text" : "password"}
+                    value={token}
+                    disabled={busy}
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="ghp_… or github_pat_…"
+                    onChange={(event) => setToken(event.target.value)}
+                    action={
+                      <IconButton label={visible ? "Hide the token" : "Show the token"} onClick={() => setVisible(!visible)} className="-mr-1.5 size-6">
+                        {visible ? <EyeOff aria-hidden className="size-4" /> : <Eye aria-hidden className="size-4" />}
+                      </IconButton>
+                    }
                   />
-                  <button
-                    type="button"
-                    onClick={() => setRevealPat((shown) => !shown)}
-                    aria-label={revealPat ? "Hide token" : "Show token"}
-                    title={revealPat ? "Hide token" : "Show token"}
-                    className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg transition-colors"
-                  >
-                    {revealPat ? <EyeOff aria-hidden className="size-3.5" /> : <Eye aria-hidden className="size-3.5" />}
-                  </button>
-                </div>
-                <Button type="submit" variant="primary" disabled={patBusy || !pat.trim()}>
-                  {patBusy ? "Verifying…" : "Save token"}
+                </Field>
+                <Button type="submit" variant={configured ? "secondary" : "primary"} disabled={busy || token.trim() === ""} className="h-8">
+                  {busy ? "Checking…" : "Sign in"}
                 </Button>
               </div>
+              <p className="mt-2 text-fg-muted">
+                A token is a password for apps.{" "}
+                <Button variant="text" onClick={() => void ipc.openGithubPage(NEW_TOKEN).catch(() => {})} className="-mx-1 h-6">
+                  Make one on GitHub
+                </Button>{" "}
+                It needs the permission “repo”, which is already ticked there.
+              </p>
             </form>
           )}
-        </div>
+        </>
       )}
-      {failure !== null && <p className="text-xs font-medium text-danger">Sign-in did not finish: {failure}</p>}
-      {error !== null && <ErrorNotice title="GitHub sign-in failed" error={error} />}
+      {failure !== null && <ErrorNotice title={failure.title} error={failure.error} hint={null} />}
     </div>
   );
 }

@@ -7,7 +7,7 @@ use crate::error::{GitError, GitResult};
 /// outside the working tree.
 pub fn validate_relative_paths(paths: &[String]) -> GitResult<()> {
     if paths.is_empty() {
-        return Err(GitError::InvalidRequest("no paths given".to_owned()));
+        return Err(GitError::InvalidRequest("No files are chosen.".to_owned()));
     }
     for path in paths {
         validate_relative_path(path)?;
@@ -16,7 +16,11 @@ pub fn validate_relative_paths(paths: &[String]) -> GitResult<()> {
 }
 
 pub fn validate_relative_path(path: &str) -> GitResult<()> {
-    let invalid = |reason: &str| GitError::InvalidRequest(format!("path '{path}' {reason}"));
+    let invalid = |reason: &str| {
+        GitError::InvalidRequest(format!(
+            "'{path}' is no file of this repository: the path {reason}."
+        ))
+    };
     if path.is_empty() {
         return Err(invalid("is empty"));
     }

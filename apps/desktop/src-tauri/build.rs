@@ -46,6 +46,7 @@ const COMMANDS: &[&str] = &[
     "abort_operation",
     "conflict_versions",
     "resolve_conflict",
+    "reopen_conflict",
     "list_remotes",
     "add_remote",
     "set_remote_url",

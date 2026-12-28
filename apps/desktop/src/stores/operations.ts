@@ -21,11 +21,13 @@ export interface NetworkOperation {
   finishedAt: number | null;
   /** Whether the backend may still accept a cancel request. */
   cancellable: boolean;
+  /** Started by RustGit itself: nobody waits for it, so it is not shown. */
+  background: boolean;
 }
 
 interface OperationsState {
   operations: Record<string, NetworkOperation>;
-  started: (operation: Pick<NetworkOperation, "operationId" | "kind" | "label" | "repositoryId">, at?: number) => void;
+  started: (operation: Pick<NetworkOperation, "operationId" | "kind" | "label" | "repositoryId"> & { background?: boolean }, at?: number) => void;
   progressed: (operationId: string, phase: string, progress: NetworkOperation["progress"]) => void;
   finished: (operationId: string, outcome: Exclude<NetworkOperation["outcome"], "running">, error: CommandError | null, at?: number) => void;
   notCancellable: (operationId: string) => void;
@@ -43,6 +45,7 @@ export const useOperations = create<OperationsState>()((set) => ({
         ...state.operations,
         [operation.operationId]: {
           ...operation,
+          background: operation.background === true,
           startedAt: at,
           phase: null,
           progress: null,
@@ -86,9 +89,9 @@ export function runningOperations(operations: Record<string, NetworkOperation>, 
     .sort((a, b) => a.startedAt - b.startedAt);
 }
 
-/** "Receiving objects 412/1 024" — counts only when Git gave them. */
+/** "Receiving objects 412 of 1,024"; counts only when Git gave them. */
 export function describeProgress(operation: NetworkOperation): string {
-  if (operation.phase === null) return "starting…";
+  if (operation.phase === null) return "Starting…";
   if (operation.progress === null) return operation.phase;
-  return `${operation.phase} ${operation.progress.current.toLocaleString()}/${operation.progress.total.toLocaleString()}`;
+  return `${operation.phase} ${operation.progress.current.toLocaleString("en")} of ${operation.progress.total.toLocaleString("en")}`;
 }

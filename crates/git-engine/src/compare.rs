@@ -8,6 +8,7 @@ use crate::diff::{FileDiff, parse_numstat};
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
 use crate::history::{CommitFile, parse_name_status, tree_file_diff, validate_revision};
+use crate::refs::branch_first;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,7 +29,7 @@ pub struct Comparison {
 /// naming the revision and its role.
 fn resolve_commit(git: &GitExecutor, root: &Path, revision: &str, role: &str) -> GitResult<String> {
     validate_revision(revision)?;
-    let spec: String = format!("{revision}^{{commit}}");
+    let spec: String = format!("{}^{{commit}}", branch_first(git, root, revision)?);
     match git.run_text(
         root,
         [
@@ -41,7 +42,7 @@ fn resolve_commit(git: &GitExecutor, root: &Path, revision: &str, role: &str) ->
     ) {
         Ok(oid) if !oid.trim().is_empty() => Ok(oid.trim().to_owned()),
         Ok(_) | Err(GitError::CommandFailed { .. }) => Err(GitError::InvalidRequest(format!(
-            "{role} revision '{revision}' does not name a commit"
+            "The {role} side '{revision}' does not name a commit."
         ))),
         Err(error) => Err(error),
     }

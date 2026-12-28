@@ -1,0 +1,58 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { onlineManager, QueryObserver, type QueryClient } from "@tanstack/react-query";
+import { createQueryClient, queryKeys } from "./queries";
+import type { ChangeKind, FileStatus, StatusSnapshot, WorkingDiffSide } from "./types";
+
+afterEach(() => onlineManager.setOnline(true));
+
+describe("without a network", () => {
+  it("still reads the repository and still changes it", async () => {
+    onlineManager.setOnline(false);
+    const client = createQueryClient();
+    await expect(client.fetchQuery({ queryKey: ["status"], queryFn: () => "read" })).resolves.toBe("read");
+    const commit = client.getMutationCache().build(client, { mutationFn: async () => "committed" });
+    await expect(commit.execute(undefined)).resolves.toBe("committed");
+  });
+});
+
+describe("when the status of a repository is replaced", () => {
+  const file = (path: string, staged: ChangeKind | null, unstaged: ChangeKind | null, indexId: string): FileStatus => ({ path, originalPath: null, staged, unstaged, conflicted: false, indexId });
+  const status = (oid: string, files: FileStatus[]): StatusSnapshot => ({ branch: { head: "main", oid, upstream: null, ahead: 0, behind: 0 }, files, inProgress: "none" });
+
+  /** Opens every diff of `before` and returns which are read again once Git says `after`. */
+  function readAgain(before: StatusSnapshot, after: StatusSnapshot, client: QueryClient = createQueryClient()): string[] {
+    client.setQueryData(queryKeys.status(1), before);
+    const read: string[] = [];
+    const close = before.files.flatMap(({ path, ...sides }) =>
+      (["staged", "unstaged"] as const satisfies readonly WorkingDiffSide[])
+        .filter((side) => sides[side] !== null)
+        .map((side) =>
+          new QueryObserver(client, { queryKey: queryKeys.diff(1, path, side, false), queryFn: () => read.push(`${path} ${side}`), initialData: 0, staleTime: Infinity }).subscribe(() => {}),
+        ),
+    );
+    client.setQueryData(queryKeys.status(1), after);
+    close.forEach((stop) => stop());
+    return read;
+  }
+
+  it("reads the diffs of a file again of which more was staged, and no others", () => {
+    const other: FileStatus = file("other.rs", null, "modified", "1");
+    expect(readAgain(status("a", [file("some.rs", "modified", "modified", "1"), other]), status("a", [file("some.rs", "modified", "modified", "2"), other]))).toEqual(["some.rs staged", "some.rs unstaged"]);
+  });
+
+  it("reads nothing again when Git only says the same once more", () => {
+    const same = (): StatusSnapshot => status("a", [file("some.rs", "modified", "modified", "1")]);
+    expect(readAgain(same(), same())).toEqual([]);
+  });
+
+  it("compares what is staged with a new commit, and leaves other files alone", () => {
+    const files: FileStatus[] = [file("staged.rs", "modified", null, "1"), file("other.rs", null, "modified", "1")];
+    expect(readAgain(status("a", files), status("b", files))).toEqual(["staged.rs staged"]);
+  });
+
+  it("does not ask for a side that is gone, but does not trust it either when it comes back", () => {
+    const client: QueryClient = createQueryClient();
+    expect(readAgain(status("a", [file("some.rs", null, "modified", "1")]), status("a", [file("some.rs", "modified", null, "2")]), client)).toEqual([]);
+    expect(client.getQueryState(queryKeys.diff(1, "some.rs", "unstaged", false))?.isInvalidated).toBe(true);
+  });
+});

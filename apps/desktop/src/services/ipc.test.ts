@@ -18,13 +18,14 @@ describe("ipc", () => {
 
   it("fills optional contract arguments with null", async () => {
     invokeMock.mockResolvedValue({});
-    await ipc.applyHunk({ id: 1, path: "a.rs", side: "unstaged", action: "stage", hunkHeader: "@@ -1 +1 @@" });
+    await ipc.applyHunk({ id: 1, path: "a.rs", side: "unstaged", action: "stage", hunkId: "0123456789abcdef" });
     expect(invokeMock).toHaveBeenCalledWith("apply_hunk", {
       id: 1,
       path: "a.rs",
+      originalPath: null,
       side: "unstaged",
       action: "stage",
-      hunkHeader: "@@ -1 +1 @@",
+      hunkId: "0123456789abcdef",
       lineIndices: null,
       contextLines: null,
     });
@@ -36,6 +37,17 @@ describe("ipc", () => {
       contextLines: null,
       side: "staged",
       ignoreWhitespace: false,
+    });
+  });
+
+  it("sends the version a conflict was resolved from", async () => {
+    invokeMock.mockResolvedValue({});
+    await ipc.resolveConflict(1, "a.rs", "id-1", { kind: "text", content: "x", encoding: "utf8" });
+    expect(invokeMock).toHaveBeenCalledWith("resolve_conflict", {
+      id: 1,
+      path: "a.rs",
+      basedOn: "id-1",
+      resolution: { kind: "text", content: "x", encoding: "utf8" },
     });
   });
 

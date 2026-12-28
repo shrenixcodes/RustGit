@@ -9,7 +9,7 @@ pub mod operations;
 pub mod updater;
 pub mod watcher;
 
-pub use askpass::{AskpassBroker, CredentialRequest, PendingPrompts};
+pub use askpass::{AskpassBroker, CredentialExpired, CredentialRequest, PendingPrompts};
 pub use database::{
     Database, DatabaseError, RepositoryEntry, Settings, ThemePreference, owning_repository,
 };

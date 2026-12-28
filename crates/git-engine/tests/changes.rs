@@ -172,6 +172,29 @@ fn discard_restores_tracked_deletes_untracked_and_keeps_staged() {
     assert_eq!((t.staged, t.unstaged), (Some(ChangeKind::Modified), None));
 }
 
+/// A converter that cannot run, or that shows something else, must not come
+/// between the user and a new file.
+#[test]
+fn a_new_file_is_shown_as_it_is() {
+    let repo: TestRepo = TestRepo::new();
+    repo.git_ok(&["config", "diff.pretty.textconv", "no-such-program"]);
+    repo.write(".gitattributes", "*.txt diff=pretty\n");
+    repo.write("new.txt", "as written\n");
+    let diff = file_diff(
+        &repo.git,
+        &repo.root(),
+        &DiffRequest {
+            path: "new.txt",
+            original_path: None,
+            side: DiffSide::Unstaged,
+            ignore_whitespace: false,
+            context_lines: 3,
+        },
+    )
+    .expect("diff");
+    assert_eq!(diff.hunks[0].lines[0].content, "as written");
+}
+
 #[test]
 fn diffs_for_each_side_and_untracked_files() {
     let repo: TestRepo = TestRepo::new();
@@ -228,16 +251,17 @@ fn stage_and_unstage_a_single_hunk() {
     let repo: TestRepo = two_hunk_repo();
     let before: FileDiff = diff(&repo, "f.txt", DiffSide::Unstaged);
     assert_eq!(before.hunks.len(), 2);
-    let second: String = before.hunks[1].header.clone();
+    let second: String = before.hunks[1].id.clone();
 
     apply_hunk(
         &repo.git,
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Unstaged,
             action: HunkAction::Stage,
-            hunk_header: &second,
+            hunk_id: &second,
             line_indices: None,
             context_lines: 3,
         },
@@ -258,21 +282,42 @@ fn stage_and_unstage_a_single_hunk() {
         "partially staged"
     );
 
-    let staged_header: String = staged.hunks[0].header.clone();
+    let staged_id: String = staged.hunks[0].id.clone();
     apply_hunk(
         &repo.git,
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Staged,
             action: HunkAction::Unstage,
-            hunk_header: &staged_header,
+            hunk_id: &staged_id,
             line_indices: None,
             context_lines: 3,
         },
     )
     .expect("unstage hunk");
     assert_eq!(status_of(&repo, "f.txt").expect("f").staged, None);
+}
+
+#[test]
+fn the_status_tells_one_staged_version_from_the_next() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("f.txt", "one\n", "initial");
+    let edited_after_staging = |staged: &str| -> FileStatus {
+        repo.write("f.txt", staged);
+        stage_paths(&repo.git, &repo.root(), &paths(&["f.txt"])).expect("stage");
+        repo.write("f.txt", "four\n");
+        status_of(&repo, "f.txt").expect("f")
+    };
+    let first: FileStatus = edited_after_staging("two\n");
+    assert_eq!(first, edited_after_staging("two\n"));
+    let second: FileStatus = edited_after_staging("three\n");
+    assert_eq!(
+        (first.staged, first.unstaged),
+        (second.staged, second.unstaged)
+    );
+    assert_ne!(first.index_id, second.index_id);
 }
 
 #[test]
@@ -294,9 +339,10 @@ fn stage_selected_lines_only() {
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Unstaged,
             action: HunkAction::Stage,
-            hunk_header: &hunk.header,
+            hunk_id: &hunk.id,
             line_indices: Some(&pick),
             context_lines: 3,
         },
@@ -304,7 +350,7 @@ fn stage_selected_lines_only() {
     .expect("stage lines");
 
     let index_content: String = repo.git_ok(&["show", ":f.txt"]);
-    assert_eq!(index_content, "a\nc\nB\nd\n");
+    assert_eq!(index_content, "a\nB\nc\nd\n");
     assert_eq!(repo.read("f.txt"), "a\nB\nC\nd\n", "working tree untouched");
 }
 
@@ -325,9 +371,10 @@ fn discard_selected_lines_only() {
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Unstaged,
             action: HunkAction::Discard,
-            hunk_header: &hunk.header,
+            hunk_id: &hunk.id,
             line_indices: Some(&[x]),
             context_lines: 3,
         },
@@ -344,9 +391,10 @@ fn stale_hunks_and_invalid_combinations_are_rejected() {
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Unstaged,
             action: HunkAction::Stage,
-            hunk_header: "@@ -100,3 +100,3 @@",
+            hunk_id: "0000000000000000",
             line_indices: None,
             context_lines: 3,
         },
@@ -358,9 +406,10 @@ fn stale_hunks_and_invalid_combinations_are_rejected() {
         &repo.root(),
         &HunkRequest {
             path: "f.txt",
+            original_path: None,
             side: DiffSide::Staged,
             action: HunkAction::Stage,
-            hunk_header: "@@ -1 +1 @@",
+            hunk_id: "0000000000000000",
             line_indices: None,
             context_lines: 3,
         },
@@ -373,17 +422,18 @@ fn staging_a_hunk_of_an_untracked_file_stages_the_file() {
     let repo: TestRepo = TestRepo::new();
     repo.commit_file("base.txt", "b\n", "initial");
     repo.write("new.txt", "1\n2\n");
-    let header: String = diff(&repo, "new.txt", DiffSide::Unstaged).hunks[0]
-        .header
+    let id: String = diff(&repo, "new.txt", DiffSide::Unstaged).hunks[0]
+        .id
         .clone();
     apply_hunk(
         &repo.git,
         &repo.root(),
         &HunkRequest {
             path: "new.txt",
+            original_path: None,
             side: DiffSide::Unstaged,
             action: HunkAction::Stage,
-            hunk_header: &header,
+            hunk_id: &id,
             line_indices: None,
             context_lines: 3,
         },
@@ -444,6 +494,22 @@ Body text."
     let amended = create_commit(&repo.git, &repo.root(), "Add file a", true).expect("amend");
     assert_eq!(amended.summary, "Add file a");
     assert_eq!(repo.git_ok(&["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+/// `commit.cleanup=strip` is meant for the comment lines of an editor.
+#[test]
+fn a_message_may_begin_with_a_number_sign() {
+    let repo: TestRepo = TestRepo::new();
+    repo.git_ok(&["config", "commit.cleanup", "strip"]);
+    repo.write("a.txt", "a\n");
+    stage_paths(&repo.git, &repo.root(), &paths(&["a.txt"])).expect("stage");
+    let message: &str = "#123 Fix the crash\n\n# Details\n- item";
+    let created = create_commit(&repo.git, &repo.root(), message, false).expect("commit");
+    assert_eq!(created.summary, "#123 Fix the crash");
+    assert_eq!(
+        repo.git_ok(&["log", "-1", "--format=%B"]).trim_end(),
+        message
+    );
 }
 
 #[test]
@@ -612,6 +678,17 @@ fn untracked_directories_collapse_expand_and_discard() {
 }
 
 #[test]
+fn discarding_a_new_folder_keeps_ignored_files_in_it() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file(".gitignore", "*.env\n", "ignore");
+    repo.write("new/a.txt", "a\n");
+    repo.write("new/secret.env", "key\n");
+    discard_paths(&repo.git, &repo.root(), &paths(&["new/"])).expect("discard");
+    assert!(!repo.root().join("new/a.txt").exists());
+    assert!(repo.root().join("new/secret.env").is_file());
+}
+
+#[test]
 fn untracked_folder_counts_leave_out_ignored_files() {
     let repo = TestRepo::new();
     repo.commit_file(
@@ -661,4 +738,76 @@ fn untracked_folder_counts_leave_out_ignored_files() {
     };
     assert_eq!(count("newpkg/"), Some(1));
     assert_eq!(count("other/"), Some(2));
+}
+
+#[test]
+fn a_folder_that_took_the_name_of_a_deleted_file_is_not_deleted_with_it() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("config", "old\n", "a file");
+    std::fs::remove_file(repo.root().join("config")).expect("delete the file");
+    repo.write("config/new.txt", "never committed\n");
+
+    let refused = discard_paths(&repo.git, &repo.root(), &paths(&["config"]));
+    assert!(
+        matches!(&refused, Err(GitError::InvalidRequest(text)) if text.contains("config/new.txt")),
+        "{refused:?}"
+    );
+    assert_eq!(repo.read("config/new.txt"), "never committed\n");
+
+    // An empty folder holds nothing to lose.
+    std::fs::remove_file(repo.root().join("config/new.txt")).expect("empty it");
+    discard_paths(&repo.git, &repo.root(), &paths(&["config"])).expect("discard");
+    assert_eq!(repo.read("config"), "old\n");
+}
+
+#[test]
+fn a_file_that_took_the_name_of_a_deleted_folder_is_not_deleted_with_it() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("lib/a.txt", "a\n", "a folder");
+    std::fs::remove_dir_all(repo.root().join("lib")).expect("delete the folder");
+    repo.write("lib", "never committed\n");
+
+    let refused = discard_paths(&repo.git, &repo.root(), &paths(&["lib/a.txt"]));
+    assert!(
+        matches!(refused, Err(GitError::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    assert_eq!(repo.read("lib"), "never committed\n");
+
+    // Whoever gives up both gets the folder back.
+    discard_paths(&repo.git, &repo.root(), &paths(&["lib", "lib/a.txt"])).expect("discard both");
+    assert_eq!(repo.read("lib/a.txt"), "a\n");
+}
+
+#[test]
+fn a_name_that_begins_with_a_space_is_not_taken_for_another_one() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "initial");
+    repo.write(" notes.txt", "to be deleted\n");
+    repo.write("notes.txt", "never committed\n");
+
+    let listed = status_of(&repo, " notes.txt").expect("listed as it is called");
+    discard_paths(&repo.git, &repo.root(), &[listed.path]).expect("discard");
+    assert_eq!(repo.read("notes.txt"), "never committed\n");
+    assert!(status_of(&repo, " notes.txt").is_none(), "it is deleted");
+}
+
+#[cfg(windows)]
+#[test]
+fn deleting_a_file_never_hits_the_one_that_windows_opens_instead() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("data", "committed\n", "initial");
+    repo.write("data", "edited\n");
+    // Only in this form does Windows keep the dot, as WSL does.
+    let real: String = format!(r"\\?\{}\data.", repo.root().display());
+    std::fs::write(&real, "from elsewhere\n").expect("write");
+    assert!(status_of(&repo, "data.").is_some(), "Git lists it");
+
+    let refused = discard_paths(&repo.git, &repo.root(), &paths(&["data."]));
+    assert!(
+        matches!(&refused, Err(GitError::InvalidRequest(text)) if text.contains("'data.'")),
+        "{refused:?}"
+    );
+    assert_eq!(repo.read("data"), "edited\n");
+    std::fs::remove_file(&real).expect("clean up");
 }

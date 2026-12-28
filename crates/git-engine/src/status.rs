@@ -36,6 +36,10 @@ pub struct FileStatus {
     pub staged: Option<ChangeKind>,
     pub unstaged: Option<ChangeKind>,
     pub conflicted: bool,
+    /// Another one whenever the index holds something else for the file. Nothing
+    /// else here changes when one more hunk of the file is staged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_id: Option<String>,
     /// Present for collapsed untracked folders (`path` ends with `/`): bounded file count.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub untracked_count: Option<u32>,
@@ -62,6 +66,10 @@ pub struct StatusSnapshot {
     pub branch: BranchStatus,
     pub files: Vec<FileStatus>,
     pub in_progress: InProgress,
+    /// Files whose conflict was resolved since the operation in progress
+    /// stopped, and which `reopen_conflict` can open again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub resolved: Vec<String>,
     /// True when `git status` exceeded `MAX_STATUS_BYTES` and trailing entries were omitted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
@@ -161,7 +169,34 @@ pub fn read_status(git: &GitExecutor, root: &Path) -> GitResult<StatusSnapshot> 
     snapshot.truncated = output.truncated;
     count_untracked_folders(git, root, &mut snapshot.files);
     snapshot.in_progress = in_progress(git, root)?;
+    if snapshot.in_progress != InProgress::None {
+        snapshot.resolved = resolved_conflicts(git, root)?;
+        // Git keeps the sides of a conflict that was opened again.
+        let files: &[FileStatus] = &snapshot.files;
+        snapshot.resolved.retain(|path: &String| {
+            !files
+                .iter()
+                .any(|file| file.conflicted && file.path == *path)
+        });
+    }
     Ok(snapshot)
+}
+
+/// Files of which Git still has the sides of a conflict that was resolved.
+fn resolved_conflicts(git: &GitExecutor, root: &Path) -> GitResult<Vec<String>> {
+    let output = git.run(root, ["ls-files", "--resolve-undo", "-z"], None)?;
+    let mut paths: Vec<String> = Vec::new();
+    for entry in output.stdout.split(|byte: &u8| *byte == 0) {
+        // "<mode> <oid> <stage>\t<path>", an entry for each side.
+        let Some(tab) = entry.iter().position(|byte: &u8| *byte == b'\t') else {
+            continue;
+        };
+        let path: String = String::from_utf8_lossy(&entry[tab + 1..]).into_owned();
+        if paths.last() != Some(&path) {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
 }
 
 /// Lists untracked files inside a collapsed untracked directory (`dir_path`),
@@ -294,17 +329,16 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
         }
 
         let (kind, rest) = record.split_at(record.chars().next().map_or(0, char::len_utf8));
-        let rest: &str = rest.trim_start();
+        // Exactly one space: a file name may begin with more of them.
+        let rest: &str = rest.strip_prefix(' ').unwrap_or(rest);
         match kind {
             "1" => {
                 let fields: Vec<&str> = rest.splitn(8, ' ').collect();
-                let xy: &str = field(&fields, 0, record)?;
                 let path: &str = field(&fields, 7, record)?;
-                snapshot.files.push(changed_entry(xy, path, None));
+                snapshot.files.push(changed_entry(&fields, path, None));
             }
             "2" => {
                 let fields: Vec<&str> = rest.splitn(9, ' ').collect();
-                let xy: &str = field(&fields, 0, record)?;
                 let path: &str = field(&fields, 8, record)?;
                 let Some(original) = records.next() else {
                     if truncated {
@@ -314,7 +348,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
                 };
                 snapshot
                     .files
-                    .push(changed_entry(xy, path, Some(original.into_owned())));
+                    .push(changed_entry(&fields, path, Some(original.into_owned())));
             }
             "u" => {
                 let fields: Vec<&str> = rest.splitn(10, ' ').collect();
@@ -325,6 +359,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
                     staged: None,
                     unstaged: Some(ChangeKind::Unmerged),
                     conflicted: true,
+                    index_id: None,
                     untracked_count: None,
                     untracked_count_capped: false,
                 });
@@ -335,6 +370,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
                 staged: None,
                 unstaged: Some(ChangeKind::Untracked),
                 conflicted: false,
+                index_id: None,
                 untracked_count: None,
                 untracked_count_capped: false,
             }),
@@ -377,8 +413,9 @@ fn parse_branch_header(header: &str, branch: &mut BranchStatus) -> GitResult<()>
     Ok(())
 }
 
-fn changed_entry(xy: &str, path: &str, original_path: Option<String>) -> FileStatus {
-    let mut chars = xy.chars();
+/// `fields` starts with `<XY> <sub> <mH> <mI> <mW> <hH> <hI>` for every tracked file.
+fn changed_entry(fields: &[&str], path: &str, original_path: Option<String>) -> FileStatus {
+    let mut chars = fields[0].chars();
     let staged: Option<ChangeKind> = chars.next().and_then(change_kind);
     let unstaged: Option<ChangeKind> = chars.next().and_then(change_kind);
     FileStatus {
@@ -387,6 +424,7 @@ fn changed_entry(xy: &str, path: &str, original_path: Option<String>) -> FileSta
         staged,
         unstaged,
         conflicted: false,
+        index_id: Some(format!("{} {:.12}", fields[3], fields[6])),
         untracked_count: None,
         untracked_count_capped: false,
     }
@@ -449,10 +487,12 @@ mod tests {
 
         assert_eq!(snapshot.files[0].unstaged, Some(ChangeKind::Modified));
         assert_eq!(snapshot.files[0].staged, None);
+        assert_eq!(snapshot.files[0].index_id.as_deref(), Some("100644 aaa"));
         assert_eq!(snapshot.files[1].path, "new file.txt");
         assert_eq!(snapshot.files[1].staged, Some(ChangeKind::Added));
         assert_eq!(snapshot.files[2].original_path.as_deref(), Some("old.rs"));
         assert_eq!(snapshot.files[2].staged, Some(ChangeKind::Renamed));
+        assert_eq!(snapshot.files[2].index_id.as_deref(), Some("100644 ccc"));
         assert!(snapshot.files[3].conflicted);
         assert_eq!(snapshot.files[4].path, "untracked/été.md");
     }

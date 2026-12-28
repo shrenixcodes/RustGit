@@ -69,6 +69,77 @@ fn stash_lifecycle_with_untracked_files() {
 }
 
 #[test]
+fn a_stash_brings_back_what_was_staged() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "initial");
+    repo.write("a.txt", "staged\n");
+    repo.git_ok(&["add", "a.txt"]);
+    repo.write("a.txt", "edited further\n");
+    create_stash(&repo.git, &repo.root(), None, false).expect("stash");
+    let oid: String = list_stashes(&repo.git, &repo.root()).expect("list")[0]
+        .oid
+        .clone();
+
+    let result = apply_stash(&repo.git, &repo.root(), &oid, true).expect("pop");
+    assert_eq!(result.outcome, IntegrationOutcome::Completed);
+    assert_eq!(result.reason, None);
+    assert_eq!(repo.git_ok(&["show", ":a.txt"]), "staged\n");
+    assert_eq!(repo.read("a.txt"), "edited further\n");
+    assert!(
+        list_stashes(&repo.git, &repo.root())
+            .expect("list")
+            .is_empty()
+    );
+}
+
+/// A stash whose staged version of a.txt is in no file.
+fn stash_with_a_version_of_its_own(repo: &TestRepo) -> String {
+    repo.commit_file("a.txt", "1\n2\n3\n4\n5\n", "initial");
+    repo.write("a.txt", "staged\n2\n3\n4\n5\n");
+    repo.git_ok(&["add", "a.txt"]);
+    repo.write("a.txt", "edited further\n2\n3\n4\n5\n");
+    create_stash(&repo.git, &repo.root(), None, false).expect("stash");
+    list_stashes(&repo.git, &repo.root()).expect("list")[0]
+        .oid
+        .clone()
+}
+
+#[test]
+fn a_stash_stays_when_what_was_staged_does_not_fit_any_more() {
+    let repo: TestRepo = TestRepo::new();
+    let oid: String = stash_with_a_version_of_its_own(&repo);
+    repo.commit_file("a.txt", "1\n2\nthree\n4\n5\n", "a line next to it");
+
+    let result = apply_stash(&repo.git, &repo.root(), &oid, true).expect("pop");
+    assert_eq!(result.outcome, IntegrationOutcome::Completed);
+    assert!(result.reason.is_some(), "it says so");
+    assert_eq!(repo.read("a.txt"), "edited further\n2\nthree\n4\n5\n");
+    let stashes = list_stashes(&repo.git, &repo.root()).expect("list");
+    assert_eq!(stashes.len(), 1, "the staged version is only in there");
+}
+
+#[test]
+fn a_stash_leaves_alone_what_is_staged_now() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("b.txt", "b\n", "another file");
+    let oid: String = stash_with_a_version_of_its_own(&repo);
+    repo.write("b.txt", "staged now\n");
+    repo.git_ok(&["add", "b.txt"]);
+    repo.write("b.txt", "edited now\n");
+
+    let result = apply_stash(&repo.git, &repo.root(), &oid, true).expect("pop");
+    assert_eq!(result.outcome, IntegrationOutcome::Completed);
+    assert!(result.reason.is_some(), "it says so");
+    assert_eq!(repo.git_ok(&["show", ":b.txt"]), "staged now\n");
+    assert_eq!(repo.read("b.txt"), "edited now\n");
+    assert_eq!(repo.read("a.txt"), "edited further\n2\n3\n4\n5\n");
+    assert_eq!(
+        list_stashes(&repo.git, &repo.root()).expect("list").len(),
+        1
+    );
+}
+
+#[test]
 fn stash_requires_changes_and_drop_targets_the_right_entry() {
     let repo: TestRepo = TestRepo::new();
     repo.commit_file("a.txt", "a\n", "initial");
@@ -218,4 +289,29 @@ fn status_detects_a_merge_in_progress_inside_a_linked_worktree() {
     assert_eq!(status.in_progress, InProgress::Merging);
     let main_status = read_status(&repo.git, &repo.root()).expect("main status");
     assert_eq!(main_status.in_progress, InProgress::None);
+}
+
+#[test]
+fn a_stash_never_deletes_what_took_the_name_of_a_deleted_file() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("config", "old\n", "a file");
+    std::fs::remove_file(repo.root().join("config")).expect("delete the file");
+    repo.write("config/new.txt", "never committed\n");
+
+    for include_untracked in [false, true] {
+        let refused = create_stash(&repo.git, &repo.root(), None, include_untracked);
+        assert!(
+            matches!(&refused, Err(GitError::InvalidRequest(text)) if text.contains("config/new.txt")),
+            "{refused:?}"
+        );
+        assert_eq!(repo.read("config/new.txt"), "never committed\n");
+    }
+    // The same when the deletion is staged.
+    repo.git_ok(&["rm", "--cached", "--quiet", "config"]);
+    let refused = create_stash(&repo.git, &repo.root(), None, false);
+    assert!(
+        matches!(refused, Err(GitError::InvalidRequest(_))),
+        "{refused:?}"
+    );
+    assert_eq!(repo.read("config/new.txt"), "never committed\n");
 }

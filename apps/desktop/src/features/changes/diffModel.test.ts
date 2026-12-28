@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiffLine, FileDiff } from "../../services/types";
-import { buildCanvasRows, changedRange, longestLine, pairChanges } from "./diffModel";
+import { buildCanvasRows, changedRange, pairChanges } from "./diffModel";
 
 // Test fixtures only; production diffs come from `file_diff`.
 function line(kind: DiffLine["kind"], content: string): DiffLine {
@@ -15,7 +15,7 @@ function diff(side: "staged" | "unstaged", lines: DiffLine[], extra: Partial<Fil
     status: "modified",
     binary: false,
     tooLarge: false,
-    hunks: [{ header: "@@ -1,3 +1,3 @@", oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines }],
+    hunks: [{ id: "h1", header: "@@ -1,3 +1,3 @@", oldStart: 1, oldLines: 3, newStart: 1, newLines: 3, lines }],
     added: lines.filter((l) => l.kind === "add").length,
     deleted: lines.filter((l) => l.kind === "delete").length,
     ...extra,
@@ -23,6 +23,23 @@ function diff(side: "staged" | "unstaged", lines: DiffLine[], extra: Partial<Fil
 }
 
 describe("changedRange", () => {
+  it("marks whole words, not the letters that happen to differ", () => {
+    const [old, now] = changedRange("const row = await findRow();", "const cow = await findRow();") ?? [];
+    expect([old, now]).toEqual([
+      { start: 6, end: 9 },
+      { start: 6, end: 9 },
+    ]);
+    // "settle" became "settlement": the word is another one.
+    expect(changedRange("call(settle)", "call(settlement)")).toEqual([
+      { start: 5, end: 11 },
+      { start: 5, end: 15 },
+    ]);
+    expect(changedRange("rate = 9", "rate = 19")).toEqual([
+      { start: 7, end: 8 },
+      { start: 7, end: 9 },
+    ]);
+  });
+
   it("finds the differing middle of two lines", () => {
     expect(changedRange("let x = 1;", "let x = 42;")).toEqual([
       { start: 8, end: 9 },
@@ -47,6 +64,12 @@ describe("pairChanges", () => {
 });
 
 describe("buildCanvasRows", () => {
+  it("returns the same rows for a diff that did not change", () => {
+    const shown: FileDiff = diff("staged", [line("add", "x")]);
+    expect(buildCanvasRows([shown], "unified")[2]).toBe(buildCanvasRows([shown, diff("unstaged", [line("add", "y")])], "unified")[2]);
+    expect(buildCanvasRows([shown], "split")[2]?.kind).toBe("split");
+  });
+
   const lines: DiffLine[] = [line("context", "fn a() {}"), line("delete", "let x = 1;"), line("add", "let x = 2;"), line("add", "let y = 3;")];
 
   it("lays out staged then not-staged sections with hunks and word ranges", () => {
@@ -70,24 +93,24 @@ describe("buildCanvasRows", () => {
     expect(onlyAdded?.kind === "split" && [onlyAdded.left, onlyAdded.right?.line.content]).toEqual([null, "let y = 3;"]);
   });
 
+  it("gives a file that is new or gone the whole width", () => {
+    const oneSided = (kind: "add" | "delete"): FileDiff =>
+      diff("unstaged", [line(kind, "one"), line(kind, "two")], {
+        hunks: [{ id: "h1", header: "@@", oldStart: 0, oldLines: kind === "add" ? 0 : 2, newStart: 0, newLines: kind === "add" ? 2 : 0, lines: [line(kind, "one"), line(kind, "two")] }],
+      });
+    for (const kind of ["add", "delete"] as const) {
+      expect(buildCanvasRows([oneSided(kind)], "split").map((row) => row.kind)).toEqual(["section", "hunk", "line", "line"]);
+    }
+  });
+
   it("explains binary and oversized diffs instead of showing lines", () => {
     const rows = buildCanvasRows(
       [diff("staged", [], { binary: true, hunks: [] }), diff("unstaged", [], { tooLarge: true, hunks: [] })],
       "unified",
     );
     expect(rows.filter((row) => row.kind === "note").map((row) => row.kind === "note" && row.text)).toEqual([
-      "Binary file: there is no line diff to show.",
-      "This diff is larger than 2 MiB or 20 000 lines and is not shown.",
+      "This is a binary file, so there are no lines to compare.",
+      "This diff is larger than 2 MB or 20,000 lines and is not shown.",
     ]);
-  });
-
-  it("measures the longest line", () => {
-    expect(longestLine([diff("unstaged", lines)])).toBe(10);
-  });
-
-  it("counts tabs at their rendered width", () => {
-    const tabbed = [{ kind: "add" as const, content: "\t\tx", oldLine: null, newLine: 1, noNewlineAtEnd: false }];
-    expect(longestLine([diff("unstaged", tabbed)])).toBe(3);
-    expect(longestLine([diff("unstaged", tabbed)], 4)).toBe(9);
   });
 });

@@ -18,15 +18,18 @@ const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_initial.sql")]
 
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseError {
-    #[error("database error: {0}")]
+    #[error("RustGit could not read or write its own data: {0}")]
     Sqlite(#[from] rusqlite::Error),
-    #[error("database file error: {0}")]
+    #[error("RustGit could not open the file with its own data: {0}")]
     Io(#[from] std::io::Error),
-    #[error("the database connection is unavailable after an earlier failure")]
+    #[error("RustGit lost access to its own data after an earlier failure. Start it again.")]
     Poisoned,
-    #[error("repository {0} is not registered in RustGit")]
+    #[error("There is no repository with the number {0} in the list.")]
     RepositoryNotFound(i64),
-    #[error("database schema version {found} is newer than this RustGit supports ({supported})")]
+    #[error(
+        "RustGit's data was written by a newer version ({found}) than this one understands \
+         ({supported}). Install the newest RustGit."
+    )]
     UnsupportedSchema { found: i64, supported: i64 },
 }
 

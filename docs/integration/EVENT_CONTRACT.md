@@ -13,11 +13,13 @@ focus (events can be missed while a repository is not watched).
 
 | After                                         | Invalidate                          |
 | --------------------------------------------- | ----------------------------------- |
-| Any staging command (`stage_*`, `unstage_*`, `discard_paths`, `apply_hunk`) | status (replace with response), all `file_diff` and `change_totals` for that repository |
-| `create_commit`                               | status (replace), diffs, totals, `commit_context`, `log_page`, `list_refs` |
+| The status, whatever replaced it              | the `file_diff`s of the files whose entry is another one, and those of staged files when `branch.oid` moved; no other diff |
+| Any staging command (`stage_*`, `unstage_*`, `discard_paths`, `apply_hunk`) | status (replace with response) and `change_totals`; the file's `file_diff` after lines were discarded; after a failure every `file_diff` |
+| `create_commit`                               | status (replace), totals, `commit_context`, `log_page`, `list_refs` |
 | `add/init/remove_repository`, `set_repository_pinned`, `open_repository` | `list_repositories` |
 | Window regains focus                          | stale queries for the open repository |
-| Branch mutations, merge/rebase/cherry-pick/revert, stash apply, `continue_operation`, `abort_operation` | status, diffs, `list_refs`, `log_page`, `commit_context` |
+| Branch mutations, merge/rebase/cherry-pick/revert, stash apply, `continue_operation`, `skip_operation`, `abort_operation` | status, diffs, `list_refs`, `log_page`, `commit_context` |
+| `resolve_conflict`, `reopen_conflict`         | status (replace), diffs, totals, `commit_context`; `conflict_versions` is never served from a cache |
 | `operation-finished` (fetch/pull/push)        | status, `list_refs`, `log_page`; pull also diffs |
 
 ## Events
@@ -37,11 +39,15 @@ directory (index, HEAD) and the common directory (refs, config) are watched.
 interface RepositoryChanged {
   repositoryId: number;
   scopes: ("worktree" | "index" | "refs" | "head" | "config")[];
+  /** The edited files, relative to the repository. With the scope "worktree", null means that there are too many to name. */
+  worktreePaths: string[] | null;
 }
 ```
 
-The UI invalidates status for `worktree`/`index`/`head`, branch/history
-queries for `refs`/`head`, and commit context and remotes for `config`. If
+The UI invalidates status for every scope (how far a branch is ahead or
+behind is part of it), the diffs of `worktreePaths`, branch/history queries
+for `refs`/`head`, commit context for `refs`/`head`/`config`, and remotes for
+`config`. If
 watching fails or events overflow, the backend emits one event with every scope
 so the UI performs a full refresh.
 

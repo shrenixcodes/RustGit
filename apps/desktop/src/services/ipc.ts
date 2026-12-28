@@ -4,7 +4,7 @@ import type {
   ChangeTotals,
   CheckoutMode,
   CommitDetails,
-  ConflictSide,
+  ConflictResolution,
   ConflictVersions,
   IntegrationResult,
   LogPage,
@@ -131,12 +131,16 @@ export const ipc = {
   applyHunk: (args: {
     id: number;
     path: string;
+    /** The old name of a renamed file, as for `file_diff`. */
+    originalPath?: string | null;
     side: WorkingDiffSide;
     action: HunkAction;
-    hunkHeader: string;
+    /** `DiffHunk.id`; the call fails with `stale_diff` when that hunk no longer exists. */
+    hunkId: string;
     lineIndices?: number[] | null;
     contextLines?: number | null;
-  }): Promise<StatusSnapshot> => call("apply_hunk", { lineIndices: null, contextLines: null, ...args }),
+  }): Promise<StatusSnapshot> =>
+    call("apply_hunk", { originalPath: null, lineIndices: null, contextLines: null, ...args }),
   changeTotals: (id: number, side: WorkingDiffSide): Promise<ChangeTotals> =>
     call("change_totals", { id, side }),
 
@@ -205,12 +209,11 @@ export const ipc = {
   skipOperation: (id: number): Promise<IntegrationResult> => call("skip_operation", { id }),
   abortOperation: (id: number): Promise<StatusSnapshot> => call("abort_operation", { id }),
   conflictVersions: (id: number, path: string): Promise<ConflictVersions> => call("conflict_versions", { id, path }),
-  /** Exactly one of content or take. */
-  resolveConflict: (
-    id: number,
-    path: string,
-    resolution: { content: string; take?: null } | { take: ConflictSide; content?: null },
-  ): Promise<StatusSnapshot> => call("resolve_conflict", { id, path, content: null, take: null, ...resolution }),
+  /** `basedOn` is the `workingId` that was shown; `stale_diff` when the file on disk has changed since. */
+  resolveConflict: (id: number, path: string, basedOn: string, resolution: ConflictResolution): Promise<StatusSnapshot> =>
+    call("resolve_conflict", { id, path, basedOn, resolution }),
+  /** Brings a resolved conflict back as Git left it. Refused when the file has changes that are not staged. */
+  reopenConflict: (id: number, path: string): Promise<StatusSnapshot> => call("reopen_conflict", { id, path }),
 
   // Remotes and long-running operations (contract C-2). start* resolve with
   // an operation id at once; listen to operation-progress / operation-finished.

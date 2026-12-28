@@ -13,7 +13,8 @@ const { renderWithClient } = await import("../test/renderWithClient");
 const update = {
   hasUpdate: true, currentVersion: "1.0.0", latestVersion: "1.0.1", releaseNotes: null,
   publishedAt: null, assetName: "setup.exe", downloadUrl: "https://github.com/example/release/setup.exe",
-  assetDigest: null, releaseUrl: "https://github.com/shrenixcodes/RustGit/releases/tag/v1.0.1",
+  assetDigest: "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  releaseUrl: "https://github.com/shrenixcodes/RustGit/releases/tag/v1.0.1",
 };
 
 beforeEach(() => {
@@ -47,9 +48,9 @@ describe("update installation", () => {
     fireEvent.click(buttons[0]!);
     fireEvent.click(buttons[1]!);
     await waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === "install_update")).toHaveLength(1));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Preparing installer…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Getting the installer…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true));
     await act(async () => { finish(); await pending; });
-    expect(await screen.findAllByText("Installer is ready. RustGit will now close.")).toHaveLength(2);
+    expect(await screen.findAllByText("The installer is ready. RustGit closes now.")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "Closing…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
   });
 
@@ -70,15 +71,26 @@ describe("update installation", () => {
     const fallback = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation((command: string, args?: unknown) => command === "install_update" ? pending : fallback(command, args));
     renderUpdateSurfaces();
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss update notification" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install update" }));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Preparing installer…" })).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Getting the installer…" })).toHaveLength(2));
   });
 
   it("offers the release page when installation must be manual", async () => {
     const fallback = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation((command: string, args?: unknown) => command === "check_for_update"
       ? Promise.resolve({ ...update, downloadUrl: null, assetName: null })
+      : command === "open_github_page" ? Promise.resolve() : fallback(command, args));
+    renderUpdateSurfaces();
+    fireEvent.click(await screen.findByRole("button", { name: "View release on GitHub" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("open_github_page", { url: update.releaseUrl }));
+    expect(screen.queryByRole("button", { name: "Install update" })).toBeNull();
+  });
+
+  it("offers the release page when no checksum was published", async () => {
+    const fallback = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation((command: string, args?: unknown) => command === "check_for_update"
+      ? Promise.resolve({ ...update, assetDigest: null })
       : command === "open_github_page" ? Promise.resolve() : fallback(command, args));
     renderUpdateSurfaces();
     fireEvent.click(await screen.findByRole("button", { name: "View release on GitHub" }));

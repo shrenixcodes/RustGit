@@ -25,50 +25,39 @@ export function UpdateBanner() {
     }
   };
 
-  return (
-    <div
-      role="region"
-      aria-label="Software update notification"
-      className="rg-notice-anim flex flex-wrap items-center justify-between gap-3 border-b border-accent/30 bg-accent/10 px-4 py-2 text-sm"
-    >
-      <div className="flex items-center gap-2">
-        <span className="inline-block h-2 w-2 rounded-full bg-accent" />
-        <span>
-          <strong className="font-semibold text-fg">RustGit {data.latestVersion}</strong> is available (current: {data.currentVersion}).
-        </span>
-        {installUpdate.isError && (
-          <span className="text-danger ml-2">Failed to install: {installUpdate.error?.message}</span>
-        )}
-        {releaseError !== null && <span role="alert" className="text-danger ml-2">{releaseError}</span>}
-        {installUpdate.isSuccess && <span role="status">Installer is ready. RustGit will now close.</span>}
-      </div>
+  const busy: boolean = installUpdate.isPending || installUpdate.isSuccess;
 
-      <div className="flex items-center gap-2">
-        {data.downloadUrl !== null && data.assetName !== null ? (
-          <Button variant="primary" onClick={handleInstall} disabled={installUpdate.isPending || installUpdate.isSuccess}>
-            {installUpdate.isSuccess ? "Closing…" : installUpdate.isPending ? "Preparing installer…" : "Install update"}
+  return (
+    <div role="region" aria-label="Software update" className="rg-notice-anim flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 pr-3 pb-1.5 pl-5">
+      <p className="text-fg-secondary">
+        <strong className="font-bold text-fg">RustGit {data.latestVersion}</strong> is ready. You have {data.currentVersion}.
+      </p>
+      {installUpdate.isError && <p role="alert" className="text-danger">It could not be installed: {installUpdate.error?.message}</p>}
+      {releaseError !== null && <p role="alert" className="text-danger">{releaseError}</p>}
+      {installUpdate.isSuccess && <p role="status">The installer is ready. RustGit closes now.</p>}
+      <div className="ml-auto flex items-center gap-2">
+        {data.downloadUrl !== null && data.assetName !== null && data.assetDigest !== null ? (
+          <Button variant="text" onClick={handleInstall} disabled={busy}>
+            {installUpdate.isSuccess ? "Closing…" : installUpdate.isPending ? "Getting the installer…" : "Install update"}
           </Button>
         ) : (
           // Offer the release page when this platform needs a manual install.
           data.releaseUrl !== null && (
-            <Button variant="primary" disabled={installUpdate.isPending || installUpdate.isSuccess} onClick={() => {
-              setReleaseError(null);
-              void ipc.openGithubPage(data.releaseUrl as string).catch((error: unknown) => setReleaseError(toIpcError(error).message));
-            }}>
+            <Button
+              variant="text"
+              disabled={busy}
+              onClick={() => {
+                setReleaseError(null);
+                void ipc.openGithubPage(data.releaseUrl as string).catch((error: unknown) => setReleaseError(toIpcError(error).message));
+              }}
+            >
               View release
             </Button>
           )
         )}
-        <button
-          type="button"
-          disabled={installUpdate.isPending || installUpdate.isSuccess}
-          onClick={() => setDismissedVersion(data.latestVersion)}
-          className="text-fg-muted hover:text-fg px-2 py-1 text-xs"
-          title="Dismiss notification"
-          aria-label="Dismiss update notification"
-        >
-          Dismiss
-        </button>
+        <Button variant="text" disabled={busy} onClick={() => setDismissedVersion(data.latestVersion)} className="text-fg-secondary">
+          Not now
+        </Button>
       </div>
     </div>
   );

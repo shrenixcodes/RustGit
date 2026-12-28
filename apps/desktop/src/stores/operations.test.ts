@@ -8,11 +8,11 @@ describe("operations store", () => {
     const store = useOperations.getState();
     store.started({ operationId: "op1", kind: "fetch", label: "Fetch origin", repositoryId: 2 }, 1000);
     let op = useOperations.getState().operations.op1;
-    expect(op && describeProgress(op)).toBe("starting…");
+    expect(op && describeProgress(op)).toBe("Starting…");
     expect(op?.cancellable).toBe(true);
     useOperations.getState().progressed("op1", "Receiving objects", { current: 412, total: 1024 });
     op = useOperations.getState().operations.op1;
-    expect(op && describeProgress(op)).toBe(`Receiving objects 412/${(1024).toLocaleString()}`);
+    expect(op && describeProgress(op)).toBe("Receiving objects 412 of 1,024");
     useOperations.getState().progressed("op1", "Resolving deltas", null);
     op = useOperations.getState().operations.op1;
     expect(op && describeProgress(op)).toBe("Resolving deltas");

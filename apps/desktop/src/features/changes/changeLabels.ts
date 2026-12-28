@@ -1,12 +1,12 @@
 import type { ChangeKind, FileStatus } from "../../services/types";
 
 export const CHANGE_LABELS: Record<ChangeKind, { letter: string; label: string; tone: string }> = {
-  modified: { letter: "M", label: "Modified", tone: "text-amber" },
-  type_changed: { letter: "T", label: "Type changed", tone: "text-amber" },
+  modified: { letter: "M", label: "Modified", tone: "text-info" },
+  type_changed: { letter: "T", label: "Type changed", tone: "text-info" },
   added: { letter: "A", label: "Added", tone: "text-success" },
   deleted: { letter: "D", label: "Deleted", tone: "text-danger" },
-  renamed: { letter: "R", label: "Renamed", tone: "text-lavender" },
-  copied: { letter: "C", label: "Copied", tone: "text-lavender" },
+  renamed: { letter: "R", label: "Renamed", tone: "text-fg-secondary" },
+  copied: { letter: "C", label: "Copied", tone: "text-fg-secondary" },
   untracked: { letter: "U", label: "Untracked", tone: "text-success" },
   unmerged: { letter: "!", label: "Conflicted", tone: "text-danger" },
 };
@@ -37,58 +37,9 @@ export function countChanges(files: readonly FileStatus[]): StatusCounts {
   return counts;
 }
 
-export type ChangeGroupId = "conflicted" | "staged" | "unstaged" | "untracked";
-
-export const GROUP_ORDER: readonly ChangeGroupId[] = ["conflicted", "staged", "unstaged", "untracked"];
-
-export const GROUP_TITLES: Record<ChangeGroupId, string> = {
-  conflicted: "Conflicted",
-  staged: "Staged",
-  unstaged: "Unstaged",
-  untracked: "Untracked",
-};
-
-export type SplitChanges = Record<ChangeGroupId, FileStatus[]>;
-
-/**
- * Groups files the way Git reports them. A file with both staged and
- * unstaged edits appears in both Staged and Unstaged (see `isPartiallyStaged`).
- */
-export function splitChanges(files: readonly FileStatus[]): SplitChanges {
-  const result: SplitChanges = { conflicted: [], staged: [], unstaged: [], untracked: [] };
-  for (const file of files) {
-    if (file.conflicted) {
-      result.conflicted.push(file);
-      continue;
-    }
-    if (file.staged !== null) {
-      result.staged.push(file);
-    }
-    if (file.unstaged === "untracked") {
-      result.untracked.push(file);
-    } else if (file.unstaged !== null) {
-      result.unstaged.push(file);
-    }
-  }
-  return result;
-}
-
 /** True when only part of the file's changes are in the index. */
 export function isPartiallyStaged(file: FileStatus): boolean {
   return !file.conflicted && file.staged !== null && file.unstaged !== null && file.unstaged !== "untracked";
-}
-
-/** The change kind shown for a file within a group. */
-export function kindInGroup(file: FileStatus, group: ChangeGroupId): ChangeKind | null {
-  switch (group) {
-    case "conflicted":
-      return "unmerged";
-    case "staged":
-      return file.staged;
-    case "unstaged":
-    case "untracked":
-      return file.unstaged;
-  }
 }
 
 /** Splits a repository-relative path into its file name and directory. */

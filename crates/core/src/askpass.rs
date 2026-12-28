@@ -24,6 +24,8 @@ pub const ADDRESS_VARIABLE: &str = "RUSTGIT_ASKPASS_ADDR";
 pub const TOKEN_VARIABLE: &str = "RUSTGIT_ASKPASS_TOKEN";
 
 const MAX_LINE: u64 = 8 * 1024;
+/// Stands for a line break inside a prompt, which is one line on the wire.
+const LINE_BREAK: char = '\u{1e}';
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Payload of the `credential-requested` event. The prompt has any
@@ -35,6 +37,14 @@ pub struct CredentialRequest {
     pub prompt: String,
     /// The answer should be hidden while it is typed.
     pub secret: bool,
+}
+
+/// Payload of the `credential-expired` event when a prompt times out before
+/// the user responds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialExpired {
+    pub request_id: String,
 }
 
 /// Prompts waiting for an answer from the user interface.
@@ -68,6 +78,28 @@ impl PendingPrompts {
     pub fn forget(&self, id: &str) {
         if let Ok(mut waiting) = self.waiting.lock() {
             waiting.remove(id);
+        }
+    }
+
+    /// Waits up to `timeout` for an answer, cleaning up the pending entry and
+    /// notifying `on_expired` if no answer arrives in time.
+    pub fn wait_for_answer(
+        &self,
+        id: &str,
+        receiver: Receiver<Option<String>>,
+        timeout: Duration,
+        on_expired: impl FnOnce(CredentialExpired),
+    ) -> Option<String> {
+        let answer = receiver.recv_timeout(timeout);
+        self.forget(id);
+        match answer {
+            Ok(answer) => answer,
+            Err(_) => {
+                on_expired(CredentialExpired {
+                    request_id: id.to_owned(),
+                });
+                None
+            }
         }
     }
 }
@@ -131,7 +163,7 @@ fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream.try_clone()?);
     let token: String = read_line(&mut reader)?;
-    let prompt: String = read_line(&mut reader)?;
+    let prompt: String = read_line(&mut reader)?.replace(LINE_BREAK, "\n");
     let mut stream: TcpStream = stream;
     if token != expected_token {
         return stream.write_all(b"CANCEL\n");
@@ -148,7 +180,9 @@ fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io
 /// Asks the broker at `address`; `Ok(None)` when the user declined.
 pub fn ask(address: &str, token: &str, prompt: &str) -> io::Result<Option<String>> {
     let mut stream: TcpStream = TcpStream::connect(address)?;
-    let prompt: String = prompt.replace(['\r', '\n'], " ");
+    let prompt: String = prompt
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], &LINE_BREAK.to_string());
     stream.write_all(format!("{token}\n{prompt}\n").as_bytes())?;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream);
     if read_line(&mut reader)? != "OK" {
@@ -176,10 +210,16 @@ pub fn run_helper(arguments: &[String]) -> Option<i32> {
     }
 }
 
+fn contains_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token: &str| token == word)
+}
+
 /// Whether the answer to `prompt` should be hidden while typing.
 pub fn is_secret_prompt(prompt: &str) -> bool {
     let lower: String = prompt.to_ascii_lowercase();
-    lower.contains("password") || lower.contains("passphrase") || lower.contains("pin")
+    lower.contains("password") || lower.contains("passphrase") || contains_word(&lower, "pin")
 }
 
 #[cfg(test)]
@@ -221,6 +261,22 @@ mod tests {
     }
 
     #[test]
+    fn a_question_of_several_lines_keeps_them() {
+        let (sender, receiver) = mpsc::channel();
+        let broker: AskpassBroker = AskpassBroker::start(Arc::new(move |prompt: &str| {
+            sender.send(prompt.to_owned()).expect("received");
+            None
+        }))
+        .expect("broker starts");
+        let question: &str = "The authenticity of host 'x' can't be established.\r\nED25519 key.\n";
+        ask(&broker.address.to_string(), &broker.token, question).expect("asks");
+        assert_eq!(
+            receiver.recv().expect("prompt"),
+            "The authenticity of host 'x' can't be established.\nED25519 key.\n"
+        );
+    }
+
+    #[test]
     fn newlines_in_answers_are_removed() {
         let broker: AskpassBroker = broker(Some("a\nb"));
         let answer = ask(&broker.address.to_string(), &broker.token, "Password: ");
@@ -238,12 +294,49 @@ mod tests {
     }
 
     #[test]
+    fn expired_prompt_notifies_listener_and_returns_none() {
+        let pending = PendingPrompts::default();
+        let (request_id, receiver) = pending.register();
+        let mut expired_id: Option<String> = None;
+
+        let answer =
+            pending.wait_for_answer(&request_id, receiver, Duration::from_millis(20), |event| {
+                expired_id = Some(event.request_id)
+            });
+
+        assert_eq!(answer, None);
+        assert_eq!(expired_id.as_deref(), Some(request_id.as_str()));
+        assert!(!pending.answer(&request_id, Some("late".to_owned())));
+    }
+
+    #[test]
+    fn answered_prompt_does_not_fire_expiry() {
+        let pending = PendingPrompts::default();
+        let (request_id, receiver) = pending.register();
+        assert!(pending.answer(&request_id, Some("secret".to_owned())));
+        let mut expired = false;
+
+        let answer = pending.wait_for_answer(&request_id, receiver, Duration::from_secs(1), |_| {
+            expired = true;
+        });
+
+        assert_eq!(answer.as_deref(), Some("secret"));
+        assert!(!expired);
+    }
+
+    #[test]
     fn classifies_secret_prompts() {
         assert!(is_secret_prompt("Password for 'https://github.com': "));
         assert!(is_secret_prompt(
             "Enter passphrase for key '/home/me/.ssh/id_ed25519': "
         ));
+        assert!(is_secret_prompt("Enter PIN for authenticator: "));
+        assert!(is_secret_prompt("PIN: "));
         assert!(!is_secret_prompt("Username for 'https://github.com': "));
+        assert!(!is_secret_prompt(
+            "Username for 'https://shopping.example.com': "
+        ));
+        assert!(!is_secret_prompt("Username for 'https://pinboard.in': "));
     }
 
     #[test]

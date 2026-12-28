@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -41,9 +42,23 @@ pub fn discover(git: &GitExecutor, path: &Path) -> GitResult<RepositoryLocation>
 
     if !output.status.success() {
         let stderr: String = String::from_utf8_lossy(&output.stderr).into_owned();
-        if stderr.contains("not a git repository") || stderr.contains("must be run in a work tree")
-        {
+        if stderr.contains("not a git repository") {
             return Err(GitError::NotARepository(path.to_path_buf()));
+        }
+        if stderr.contains("must be run in a work tree") {
+            let bare: String = git.run_text(path, ["rev-parse", "--is-bare-repository"])?;
+            return Err(GitError::InvalidRequest(if bare.trim() == "true" {
+                format!(
+                    "'{}' is a bare repository: it has the history but no files. RustGit works \
+                     with repositories that have files; clone this one to get them.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "'{}' belongs to Git itself. Choose the folder that has your files.",
+                    path.display()
+                )
+            }));
         }
         return Err(GitError::CommandFailed {
             command: "rev-parse".to_owned(),
@@ -119,27 +134,83 @@ pub fn license_text(spdx: &str, year: u32, author: &str) -> Option<String> {
     }
 }
 
+const README: &str = "README.md";
+const GITIGNORE: &str = ".gitignore";
+const LICENSE: &str = "LICENSE";
+
+/// The files `init_with_options` writes for these options.
+fn starter_files(options: &InitOptions) -> Vec<&'static str> {
+    let gitignore: bool = options
+        .gitignore_template
+        .as_deref()
+        .and_then(gitignore_text)
+        .is_some();
+    let license: bool = options
+        .license_template
+        .as_deref()
+        .is_some_and(|template: &str| license_text(template, 0, "").is_some());
+    [
+        (options.readme, README),
+        (gitignore, GITIGNORE),
+        (license, LICENSE),
+    ]
+    .into_iter()
+    .filter_map(|(wanted, name)| wanted.then_some(name))
+    .collect()
+}
+
+/// A folder may already hold a project. Nothing in it is ever replaced: a
+/// repository is left as it is, and a file that is there stays there.
+fn ensure_nothing_is_replaced(path: &Path, files: &[&str]) -> GitResult<()> {
+    // `symlink_metadata` also sees a dangling link, which a write would follow.
+    let taken = |name: &str| path.join(name).symlink_metadata().is_ok();
+    if taken(".git") {
+        return Err(GitError::AlreadyExists(format!(
+            "'{}' is already a Git repository. Open it instead of creating a new one.",
+            path.display()
+        )));
+    }
+    let existing: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|name: &&str| taken(name))
+        .collect();
+    if existing.is_empty() {
+        return Ok(());
+    }
+    Err(GitError::AlreadyExists(format!(
+        "'{}' already has its own {}. Leave {} out to keep yours, or choose another folder.",
+        path.display(),
+        existing.join(" and "),
+        if existing.len() == 1 { "it" } else { "them" },
+    )))
+}
+
+/// Writes a file that must not exist yet.
+fn write_new(path: PathBuf, content: &str) -> GitResult<()> {
+    let mut file: std::fs::File = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(content.as_bytes())?;
+    Ok(())
+}
+
 /// Initializes a new repository at `path` with optional starter files and description.
 pub fn init_with_options(
     git: &GitExecutor,
     path: &Path,
     options: &InitOptions,
 ) -> GitResult<RepositoryLocation> {
-    let wants_files: bool = options.readme
-        || options
-            .gitignore_template
-            .as_deref()
-            .and_then(gitignore_text)
-            .is_some()
-        || options
-            .license_template
-            .as_deref()
-            .is_some_and(|template: &str| license_text(template, 0, "").is_some());
+    let files: Vec<&'static str> = starter_files(options);
+    ensure_nothing_is_replaced(path, &files)?;
     let existed: bool = path.exists();
     std::fs::create_dir_all(path)?;
     // Starter files are committed, which needs an identity: check before
     // creating anything, so a missing one never leaves a half-made repository.
-    if wants_files && let Err(error) = ensure_identity(git, path) {
+    if !files.is_empty()
+        && let Err(error) = ensure_identity(git, path)
+    {
         if !existed {
             let _ = std::fs::remove_dir(path);
         }
@@ -162,8 +233,6 @@ pub fn init_with_options(
         .filter(|s| !s.is_empty())
         .unwrap_or("repository");
 
-    let mut created_files: Vec<&'static str> = Vec::new();
-
     if options.readme {
         let content = if let Some(desc) = &options.description {
             let trimmed = desc.trim();
@@ -175,8 +244,7 @@ pub fn init_with_options(
         } else {
             format!("# {repo_name}\n")
         };
-        std::fs::write(path.join("README.md"), content)?;
-        created_files.push("README.md");
+        write_new(path.join(README), &content)?;
     }
 
     if let Some(content) = options
@@ -184,8 +252,7 @@ pub fn init_with_options(
         .as_deref()
         .and_then(gitignore_text)
     {
-        std::fs::write(path.join(".gitignore"), content)?;
-        created_files.push(".gitignore");
+        write_new(path.join(GITIGNORE), content)?;
     }
 
     if let Some(template) = &options.license_template {
@@ -201,14 +268,13 @@ pub fn init_with_options(
             .unwrap_or(0);
         let year = (1970 + secs / 31_557_600) as u32;
         if let Some(content) = license_text(template, year, &author) {
-            std::fs::write(path.join("LICENSE"), content)?;
-            created_files.push("LICENSE");
+            write_new(path.join(LICENSE), &content)?;
         }
     }
 
-    if !created_files.is_empty() {
+    if !files.is_empty() {
         let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
-        args.extend(created_files.iter().copied());
+        args.extend(files);
         git.run(path, args, None)?;
         git.run(path, ["commit", "-m", "Initial commit"], None)?;
     }

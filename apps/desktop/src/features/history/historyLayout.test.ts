@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LogCommit, LogPage } from "../../services/types";
 import { initialLayoutState, layoutCommits } from "./graphLayout";
-import { HistoryLayoutCache, ancestorsOf, descendantsOf, nearestChild } from "./historyLayout";
+import { HistoryLayoutCache } from "./historyLayout";
 
 // Test fixtures only; production history comes from `log_page`.
 function commit(oid: string, ...parents: string[]): LogCommit {
@@ -52,24 +52,5 @@ describe("HistoryLayoutCache", () => {
     const result = new HistoryLayoutCache().update([page1], "m2", false);
     expect(result.rows).toEqual([]);
     expect(result.commits).toHaveLength(3);
-  });
-});
-
-describe("ancestry", () => {
-  const { indexByOid } = new HistoryLayoutCache().update([page1, page2], "m2", true);
-
-  it("finds loaded ancestors through every parent", () => {
-    expect([...ancestorsOf("m2", all, indexByOid)].sort()).toEqual(["a", "b", "m1", "m2", "t1", "t2"]);
-    expect([...ancestorsOf("t1", all, indexByOid)].sort()).toEqual(["a", "b", "t1"]);
-  });
-
-  it("finds loaded descendants", () => {
-    expect([...descendantsOf("t1", all, indexByOid)].sort()).toEqual(["m2", "t1", "t2"]);
-    expect([...descendantsOf("a", all, indexByOid)]).toHaveLength(6);
-  });
-
-  it("finds the nearest child", () => {
-    expect(nearestChild("b", all, indexByOid)).toBe("t1");
-    expect(nearestChild("m2", all, indexByOid)).toBeNull();
   });
 });

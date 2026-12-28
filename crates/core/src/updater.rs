@@ -10,15 +10,15 @@ pub const DEFAULT_REPOSITORY: &str = "shrenixcodes/RustGit";
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdaterError {
-    #[error("could not reach update server: {0}")]
+    #[error("GitHub cannot be reached: {0}")]
     Network(String),
-    #[error("update server answered unexpectedly: {0}")]
+    #[error("RustGit does not understand GitHub's answer: {0}")]
     Protocol(String),
-    #[error("failed to download update package: {0}")]
+    #[error("The update could not be downloaded: {0}")]
     Download(String),
-    #[error("failed to launch installer: {0}")]
+    #[error("The installer did not start: {0}")]
     Launch(String),
-    #[error("refusing to install the update: {0}")]
+    #[error("The update was not installed: {0}")]
     Untrusted(String),
 }
 
@@ -72,7 +72,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     };
     match (parse(latest), parse(current)) {
         (Some(l), Some(c)) => l > c,
-        _ => latest.trim() != current.trim(),
+        _ => false,
     }
 }
 
@@ -108,7 +108,8 @@ pub fn check_for_update(
         .map_err(|e| UpdaterError::Protocol(format!("unreadable release json: {e}")))?;
 
     let has_update = is_newer_version(&release.tag_name, current_version);
-    let chosen_asset = pick_asset_for_platform(&release.assets);
+    let chosen_asset = pick_asset_for_platform(&release.assets)
+        .filter(|asset| asset.digest.as_deref().is_some_and(is_supported_digest));
 
     Ok(UpdateCheckResult {
         has_update,
@@ -126,21 +127,80 @@ pub fn check_for_update(
 }
 
 fn pick_asset_for_platform(assets: &[GitHubReleaseAsset]) -> Option<&GitHubReleaseAsset> {
-    pick_asset_for_os(assets, std::env::consts::OS)
+    pick_asset_for_target(assets, std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn pick_asset_for_os<'a>(
-    assets: &'a [GitHubReleaseAsset],
-    os: &str,
-) -> Option<&'a GitHubReleaseAsset> {
-    match os {
-        "windows" => assets
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchTag {
+    X64,
+    Arm64,
+    X86,
+    Universal,
+    Unspecified,
+}
+
+fn detect_arch_tag(name: &str) -> ArchTag {
+    let stem = name.rsplit_once('.').map_or(name, |(prefix, _)| prefix);
+    let lower = stem.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token: &&str| !token.is_empty())
+        .collect();
+    if tokens.windows(2).any(|pair| pair == ["x86", "64"])
+        || tokens
             .iter()
-            .find(|a| a.name.ends_with(".exe"))
-            .or_else(|| assets.iter().find(|a| a.name.ends_with(".msi"))),
-        "macos" => assets.iter().find(|a| a.name.ends_with(".dmg")),
+            .any(|token| matches!(*token, "x64" | "amd64" | "x8664"))
+    {
+        ArchTag::X64
+    } else if tokens
+        .iter()
+        .any(|token| matches!(*token, "arm64" | "aarch64"))
+    {
+        ArchTag::Arm64
+    } else if tokens
+        .iter()
+        .any(|token| matches!(*token, "x86" | "i686" | "win32"))
+    {
+        ArchTag::X86
+    } else if tokens.contains(&"universal") {
+        ArchTag::Universal
+    } else {
+        ArchTag::Unspecified
+    }
+}
+
+fn extension_rank(name: &str, os: &str) -> Option<u8> {
+    match os {
+        "windows" if name.ends_with(".exe") => Some(0),
+        "windows" if name.ends_with(".msi") => Some(1),
+        "macos" if name.ends_with(".dmg") => Some(0),
         _ => None,
     }
+}
+
+fn arch_rank(tag: ArchTag, target_arch: &str) -> Option<u8> {
+    match (target_arch, tag) {
+        ("x86_64", ArchTag::X64) | ("aarch64", ArchTag::Arm64) | ("x86", ArchTag::X86) => Some(0),
+        (_, ArchTag::Universal) => Some(1),
+        (_, ArchTag::Unspecified) => Some(2),
+        _ => None,
+    }
+}
+
+fn pick_asset_for_target<'a>(
+    assets: &'a [GitHubReleaseAsset],
+    os: &str,
+    arch: &str,
+) -> Option<&'a GitHubReleaseAsset> {
+    assets
+        .iter()
+        .filter_map(|asset| {
+            let ext_rank = extension_rank(&asset.name, os)?;
+            let arch_rank = arch_rank(detect_arch_tag(&asset.name), arch)?;
+            Some(((arch_rank, ext_rank), asset))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, asset)| asset)
 }
 
 /// Checks that an installer comes from this project's GitHub releases and
@@ -205,15 +265,13 @@ fn cleanup_installers_in(folder: &Path) {
     }
 }
 
-/// Compares bytes with a GitHub asset digest (`sha256:<hex>`).
-pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
-    let actual: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte: &u8| format!("{byte:02x}"))
-        .collect();
-    verify_hex_digest(&actual, digest)
+fn is_supported_digest(digest: &str) -> bool {
+    digest
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Compares a checksum with a GitHub asset digest (`sha256:<hex>`).
 fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError> {
     let Some(expected) = digest.strip_prefix("sha256:") else {
         return Err(UpdaterError::Untrusted(format!(
@@ -230,8 +288,9 @@ fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError>
 }
 
 /// Downloads this project's installer directly to disk, verifies it against
-/// the published checksum when there is one, and starts the installer handoff.
+/// the published SHA-256 checksum, and starts the installer handoff.
 pub fn apply_update(
+    http: &dyn Http,
     download_url: &str,
     file_name: &str,
     digest: Option<&str>,
@@ -247,39 +306,44 @@ pub fn apply_update(
             "this installer is not supported on this platform".to_owned(),
         ));
     }
+    let Some(digest) = digest.filter(|d| is_supported_digest(d)) else {
+        return Err(UpdaterError::Untrusted(
+            "this update has no published SHA-256 checksum; install it from the release page"
+                .to_owned(),
+        ));
+    };
 
     let folder: PathBuf = update_folder();
     cleanup_installers_in(&folder);
-    std::fs::create_dir_all(&folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
+    let installer: PathBuf = download_verified(http, download_url, file_name, digest, &folder)?;
+    launch_installer(&installer)
+}
+
+/// Downloads an installer into `folder`. What does not have the published
+/// checksum never gets its real name and does not stay.
+fn download_verified(
+    http: &dyn Http,
+    download_url: &str,
+    file_name: &str,
+    digest: &str,
+    folder: &Path,
+) -> Result<PathBuf, UpdaterError> {
+    std::fs::create_dir_all(folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
     let part_file: PathBuf = folder.join(format!("{file_name}.part"));
-    let temp_file: PathBuf = folder.join(file_name);
-
-    let response = ureq::get(download_url)
-        .call()
+    let installer: PathBuf = folder.join(file_name);
+    let reader = http
+        .download(download_url)
         .map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let actual_hex: String =
-        match stream_to_file_with_sha256(response.into_body().into_reader(), &part_file) {
-            Ok(hex) => hex,
-            Err(error) => {
-                let _ = std::fs::remove_file(&part_file);
-                return Err(error);
-            }
-        };
-
-    if let Some(digest) = digest
-        && let Err(error) = verify_hex_digest(&actual_hex, digest)
-    {
+    let result: Result<(), UpdaterError> = stream_to_file_with_sha256(reader, &part_file)
+        .and_then(|actual_hex: String| verify_hex_digest(&actual_hex, digest))
+        .and_then(|()| {
+            std::fs::rename(&part_file, &installer)
+                .map_err(|e| UpdaterError::Download(e.to_string()))
+        });
+    if result.is_err() {
         let _ = std::fs::remove_file(&part_file);
-        return Err(error);
     }
-
-    if let Err(error) = std::fs::rename(&part_file, &temp_file) {
-        let _ = std::fs::remove_file(&part_file);
-        return Err(UpdaterError::Download(error.to_string()));
-    }
-
-    launch_installer(&temp_file)?;
-    Ok(())
+    result.map(|()| installer)
 }
 
 fn stream_to_file_with_sha256<R: Read>(
@@ -382,6 +446,9 @@ mod tests {
         assert!(is_newer_version("1.0.0", "0.9.9"));
         assert!(!is_newer_version("v0.1.0", "v0.1.0"));
         assert!(!is_newer_version("v0.1.0", "v0.2.0"));
+        assert!(!is_newer_version("nightly", "0.4.70"));
+        assert!(!is_newer_version("canary", "v0.4.70"));
+        assert!(!is_newer_version("", "0.4.70"));
     }
 
     struct MockHttp {
@@ -406,6 +473,11 @@ mod tests {
         ) -> Result<(u16, String), crate::github::GithubError> {
             Ok((self.status, self.body.clone()))
         }
+        fn download(&self, _url: &str) -> Result<Box<dyn Read + Send>, crate::github::GithubError> {
+            Ok(Box::new(std::io::Cursor::new(
+                self.body.clone().into_bytes(),
+            )))
+        }
     }
 
     #[test]
@@ -428,12 +500,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verifies_sha256_digests() {
+    /// Downloads `content` as an installer whose published checksum is that of "hello".
+    fn download_as_hello(content: &str, folder: &Path) -> Result<PathBuf, UpdaterError> {
+        let http = MockHttp {
+            status: 200,
+            body: content.to_owned(),
+        };
         let digest = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert!(verify_digest(b"hello", digest).is_ok());
-        assert!(verify_digest(b"hello!", digest).is_err());
-        assert!(verify_digest(b"hello", "md5:abc").is_err());
+        download_verified(
+            &http,
+            "https://example.invalid/setup.exe",
+            "setup.exe",
+            digest,
+            folder,
+        )
+    }
+
+    #[test]
+    fn a_download_with_another_checksum_is_refused_and_does_not_stay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let refused = download_as_hello("hello!", dir.path());
+        assert!(
+            matches!(refused, Err(UpdaterError::Untrusted(_))),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 0);
+    }
+
+    #[test]
+    fn a_download_with_the_published_checksum_is_ready_to_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let installer = download_as_hello("hello", dir.path()).expect("download");
+        assert_eq!(installer, dir.path().join("setup.exe"));
+        assert_eq!(std::fs::read(&installer).expect("read"), b"hello");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
     }
 
     #[test]
@@ -478,21 +578,67 @@ mod tests {
                 digest: None,
             },
         ];
-        assert!(pick_asset_for_os(&assets, "linux").is_none());
+        assert!(pick_asset_for_target(&assets, "linux", "x86_64").is_none());
         assert_eq!(
-            pick_asset_for_os(&assets, "windows").map(|asset| asset.name.as_str()),
+            pick_asset_for_target(&assets, "windows", "x86_64").map(|asset| asset.name.as_str()),
             Some("RustGit.exe")
         );
         assert_eq!(
-            pick_asset_for_os(&assets, "macos").map(|asset| asset.name.as_str()),
+            pick_asset_for_target(&assets, "macos", "aarch64").map(|asset| asset.name.as_str()),
             Some("RustGit.dmg")
+        );
+    }
+
+    #[test]
+    fn picks_installer_matching_os_and_architecture() {
+        let asset = |name: &str| GitHubReleaseAsset {
+            name: name.to_owned(),
+            browser_download_url: String::new(),
+            digest: None,
+        };
+        let assets = vec![
+            asset("RustGit_0.4.70_arm64-setup.exe"),
+            asset("RustGit_0.4.70_x64_en-US.msi"),
+            asset("RustGit_0.4.70_x64-setup.exe"),
+            asset("RustGit_0.4.70_aarch64.dmg"),
+            asset("RustGit_0.4.70_x64.dmg"),
+        ];
+        assert_eq!(
+            pick_asset_for_target(&assets, "windows", "x86_64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_x64-setup.exe")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "windows", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_arm64-setup.exe")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "macos", "x86_64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_x64.dmg")
+        );
+        assert_eq!(
+            pick_asset_for_target(&assets, "macos", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_aarch64.dmg")
+        );
+
+        let x64_only = vec![asset("RustGit_0.4.70_x64-setup.exe")];
+        assert!(pick_asset_for_target(&x64_only, "windows", "aarch64").is_none());
+
+        let universal_mac = vec![asset("RustGit_0.4.70_universal.dmg")];
+        assert_eq!(
+            pick_asset_for_target(&universal_mac, "macos", "aarch64").map(|a| a.name.as_str()),
+            Some("RustGit_0.4.70_universal.dmg")
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_install_command_rejects_packages_before_downloading() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
         let error = apply_update(
+            &http,
             "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.deb",
             "RustGit.deb",
             None,
@@ -504,7 +650,12 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_install_command_rejects_linux_packages_before_downloading() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
         let error = apply_update(
+            &http,
             "https://github.com/shrenixcodes/RustGit/releases/download/v1/RustGit.AppImage",
             "RustGit.AppImage",
             None,
@@ -517,6 +668,7 @@ mod tests {
     fn checks_update_detection() {
         let json = r#"{
             "tag_name": "v0.2.0",
+            "html_url": "https://github.com/shrenixcodes/RustGit/releases/tag/v0.2.0",
             "body": "New high-performance features",
             "published_at": "2026-11-19T00:00:00Z",
             "assets": [
@@ -537,5 +689,36 @@ mod tests {
             result.release_notes.as_deref(),
             Some("New high-performance features")
         );
+        // Without a published digest, automatic download fields are withheld.
+        assert_eq!(result.download_url, None);
+        assert_eq!(result.asset_name, None);
+        assert_eq!(
+            result.release_url.as_deref(),
+            Some("https://github.com/shrenixcodes/RustGit/releases/tag/v0.2.0")
+        );
+    }
+
+    #[test]
+    fn requires_sha256_checksum_for_automatic_updates() {
+        let http = MockHttp {
+            status: 200,
+            body: String::new(),
+        };
+        if cfg!(not(target_os = "linux")) {
+            let file_name = if cfg!(target_os = "macos") {
+                "RustGit_0.2.0.dmg"
+            } else {
+                "RustGit_0.2.0_x64-setup.exe"
+            };
+            let url = format!(
+                "https://github.com/shrenixcodes/RustGit/releases/download/v0.2.0/{file_name}"
+            );
+            let err = apply_update(&http, &url, file_name, None)
+                .expect_err("missing checksum must be rejected");
+            assert!(err.to_string().contains("checksum"));
+            let err_bad = apply_update(&http, &url, file_name, Some("md5:abc"))
+                .expect_err("non-sha256 checksum must be rejected");
+            assert!(err_bad.to_string().contains("checksum"));
+        }
     }
 }

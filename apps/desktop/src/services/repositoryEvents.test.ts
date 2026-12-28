@@ -24,24 +24,35 @@ vi.mock("./ipc", () => ({
   toIpcError: vi.fn((e: unknown) => ({ kind: "internal", message: String(e) })),
 }));
 
-function invalidatedKeys(scopes: Parameters<typeof invalidateForChange>[1]["scopes"]): unknown[] {
+async function invalidatedKeys(scopes: Parameters<typeof invalidateForChange>[1]["scopes"]): Promise<unknown[]> {
   const client: QueryClient = new QueryClient();
   const spy = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
-  invalidateForChange(client, { repositoryId: 4, scopes });
+  invalidateForChange(client, { repositoryId: 4, scopes, worktreePaths: null });
+  await Promise.resolve();
   return spy.mock.calls.map((call) => (call[0] as { queryKey: unknown }).queryKey);
 }
 
 describe("invalidateForChange", () => {
-  it("refreshes status, diffs and totals for working tree changes", () => {
-    expect(invalidatedKeys(["worktree"])).toEqual([
+  it("refreshes every diff when more files were edited than can be named", async () => {
+    expect(await invalidatedKeys(["worktree"])).toEqual([
       ["repositories", 4, "status"],
+      ["repositories", 4, "totals"],
       ["repositories", 4, "diff"],
+      ["repositories", 4, "untracked-dir"],
+    ]);
+  });
+
+  it("leaves the diffs to the status when files were only staged", async () => {
+    expect(await invalidatedKeys(["index"])).toEqual([
+      ["repositories", 4, "status"],
       ["repositories", 4, "totals"],
     ]);
   });
 
-  it("refreshes refs and history for reference changes", () => {
-    expect(invalidatedKeys(["refs"])).toEqual([
+  it("refreshes refs, history and what the top bar says for reference changes", async () => {
+    expect(await invalidatedKeys(["refs"])).toEqual([
+      ["repositories", 4, "status"],
+      ["repositories", 4, "commit-context"],
       ["repositories", 4, "refs"],
       ["repositories", 4, "log"],
       ["repositories", 4, "stashes"],
@@ -49,10 +60,9 @@ describe("invalidateForChange", () => {
     ]);
   });
 
-  it("refreshes everything affected when HEAD moves", () => {
-    expect(invalidatedKeys(["head"])).toEqual([
+  it("refreshes everything affected when HEAD moves", async () => {
+    expect(await invalidatedKeys(["head"])).toEqual([
       ["repositories", 4, "status"],
-      ["repositories", 4, "diff"],
       ["repositories", 4, "totals"],
       ["repositories", 4, "commit-context"],
       ["repositories", 4, "refs"],
@@ -62,16 +72,21 @@ describe("invalidateForChange", () => {
     ]);
   });
 
-  it("refreshes commit identity, refs and remotes for config changes", () => {
-    expect(invalidatedKeys(["config"])).toEqual([
+  it("reads the status once when files and references change together", async () => {
+    expect((await invalidatedKeys(["index", "refs"])).filter((key) => JSON.stringify(key) === JSON.stringify(["repositories", 4, "status"]))).toHaveLength(1);
+  });
+
+  it("refreshes commit identity, refs and remotes for config changes", async () => {
+    expect(await invalidatedKeys(["config"])).toEqual([
+      ["repositories", 4, "status"],
       ["repositories", 4, "commit-context"],
       ["repositories", 4, "refs"],
       ["repositories", 4, "remotes"],
     ]);
   });
 
-  it("refreshes commit context only once when HEAD and config change together", () => {
-    expect(invalidatedKeys(["head", "config"]).filter(
+  it("refreshes commit context only once when HEAD and config change together", async () => {
+    expect((await invalidatedKeys(["head", "config"])).filter(
       (key) => JSON.stringify(key) === JSON.stringify(["repositories", 4, "commit-context"]),
     )).toHaveLength(1);
   });
@@ -93,46 +108,17 @@ describe("invalidateForChange", () => {
     expect(updated?.pageParams).toHaveLength(1);
   });
 
-  it("reloads only diffs whose status or worktree path changed when cached status exists", async () => {
+  it("reads only the files again that were edited, and the status before them", async () => {
     const client: QueryClient = new QueryClient();
-    client.setQueryData(queryKeys.status(4), {
-      branch: { head: "main", oid: "1", upstream: null, ahead: 0, behind: 0 },
-      files: [
-        { path: "a.rs", originalPath: null, staged: null, unstaged: "modified", conflicted: false },
-        { path: "b.rs", originalPath: null, staged: null, unstaged: "modified", conflicted: false },
-      ],
-      inProgress: "none",
-    });
-    const spy = vi.spyOn(client, "invalidateQueries").mockImplementation(async (options) => {
-      if (JSON.stringify(options?.queryKey) === JSON.stringify(queryKeys.status(4))) {
-        client.setQueryData(queryKeys.status(4), {
-          branch: { head: "main", oid: "1", upstream: null, ahead: 0, behind: 0 },
-          files: [
-            { path: "a.rs", originalPath: null, staged: null, unstaged: "modified", conflicted: false },
-            { path: "b.rs", originalPath: null, staged: "modified", unstaged: null, conflicted: false },
-          ],
-          inProgress: "none",
-        });
-      }
-    });
-
-    invalidateForChange(client, {
-      repositoryId: 4,
-      scopes: ["worktree"],
-      worktreePaths: ["a.rs"],
-    });
+    const spy = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
+    invalidateForChange(client, { repositoryId: 4, scopes: ["worktree"], worktreePaths: ["a.rs"] });
+    const diffs = () => spy.mock.calls.map((call) => call[0]).filter((filters) => filters?.queryKey?.[2] === "diff");
+    expect(diffs()).toHaveLength(0);
     await Promise.resolve();
-
-    const invalidated = spy.mock.calls.map((call) => call[0]);
-    const diffCalls = invalidated.filter(
-      (opt) => (opt?.queryKey as unknown[])?.[2] === "diff",
-    );
-    expect(diffCalls.length).toBe(1);
-    const predicate = diffCalls[0]?.predicate;
-    expect(typeof predicate).toBe("function");
-    expect(predicate?.({ queryKey: ["repositories", 4, "diff", "a.rs", "unstaged", false] } as never)).toBe(true);
-    expect(predicate?.({ queryKey: ["repositories", 4, "diff", "b.rs", "unstaged", false] } as never)).toBe(true);
-    expect(predicate?.({ queryKey: ["repositories", 4, "diff", "c.rs", "unstaged", false] } as never)).toBe(false);
+    expect(diffs()).toHaveLength(1);
+    const isRead = (path: string): boolean | undefined => diffs()[0]?.predicate?.({ queryKey: ["repositories", 4, "diff", path, "unstaged", false] } as never);
+    expect(isRead("a.rs")).toBe(true);
+    expect(isRead("b.rs")).toBe(false);
   });
 });
 

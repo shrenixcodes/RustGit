@@ -7,6 +7,7 @@ export type ErrorKind =
   | "git_not_found"
   | "not_a_repository"
   | "invalid_path"
+  | "already_exists"
   | "invalid_request"
   | "stale_diff"
   | "nothing_to_commit"
@@ -16,6 +17,9 @@ export type ErrorKind =
   | "branch_exists"
   | "invalid_ref_name"
   | "operation_in_progress"
+  /** A fast-forward was asked for, but both sides have commits of their own. */
+  | "diverged"
+  | "push_rejected"
   | "operation_cancelled"
   | "authentication_failed"
   | "git_command_failed"
@@ -89,6 +93,8 @@ export interface FileStatus {
   staged: ChangeKind | null;
   unstaged: ChangeKind | null;
   conflicted: boolean;
+  /** Another one whenever the index holds something else for the file. Absent for new and conflicted files. */
+  indexId?: string;
   /** Present for collapsed untracked folders (`path` ending in `/`): bounded file count. */
   untrackedCount?: number;
   untrackedCountCapped?: boolean;
@@ -113,6 +119,8 @@ export interface StatusSnapshot {
   branch: BranchStatus;
   files: FileStatus[];
   inProgress: InProgress;
+  /** Files whose conflict was resolved since the operation stopped; it can be opened again. Absent when there are none. */
+  resolved?: string[];
   truncated?: boolean;
 }
 
@@ -148,7 +156,9 @@ export interface DiffLine {
 }
 
 export interface DiffHunk {
-  /** Full "@@ -a,b +c,d @@ section" line; identifies the hunk for apply_hunk. */
+  /** Identifies the hunk for `apply_hunk`; made from its content, so it changes when any line does. */
+  id: string;
+  /** Full "@@ -a,b +c,d @@ section" line, for display. */
   header: string;
   oldStart: number;
   oldLines: number;
@@ -211,11 +221,12 @@ export interface CommitResult {
 
 // --- History (contract C-2) ---------------------------------------------
 
-export type LogSearchField = "message" | "author" | "sha";
-
+/** Everything given has to match. */
 export interface LogSearch {
-  text: string;
-  field: LogSearchField;
+  /** Words of the message, in any order. A single hexadecimal word is looked up as a commit id first. */
+  words: string[];
+  /** Part of the author's name or email address. */
+  author: string | null;
 }
 
 export interface LogCommit {
@@ -234,6 +245,8 @@ export interface LogPage {
   commits: LogCommit[];
   hasMore: boolean;
   nextCursor?: string[];
+  /** The history goes on, but this copy of the repository does not have the rest. */
+  shallow?: boolean;
 }
 
 export interface CommitFile {
@@ -305,20 +318,42 @@ export type IntegrationOutcome = "up_to_date" | "fast_forward" | "completed" | "
 export interface IntegrationResult {
   outcome: IntegrationOutcome;
   conflicted: string[];
+  /** The last words of Git when it stopped although no file has conflicts, such as those of a hook. */
+  reason: string | null;
   status: StatusSnapshot;
 }
 
+/** How the bytes of a file became text. `bytes`: not UTF-8; one character stands for one byte. */
+export type TextEncoding = "utf8" | "bytes";
+
 export interface ConflictVersions {
+  /** The text of each side; null when that side has no file, or when the content is not sent (see binary, tooLarge). */
   base: string | null;
   ours: string | null;
   theirs: string | null;
+  /** The file on disk, with Git's conflict markers. */
   working: string;
   oursLabel: string;
   theirsLabel: string;
   binary: boolean;
+  /** More than 2 MiB: the content is not sent. */
+  tooLarge: boolean;
+  /** Bytes; null means that this side deleted the file. */
+  oursSize: number | null;
+  theirsSize: number | null;
+  encoding: TextEncoding;
+  /** Names the content of the file on disk; `resolve_conflict` refuses when it has changed. */
+  workingId: string;
 }
 
 export type ConflictSide = "ours" | "theirs";
+
+/** What becomes the resolved file. */
+export type ConflictResolution =
+  | { kind: "text"; content: string; encoding: TextEncoding }
+  | { kind: ConflictSide }
+  /** The file as it is on disk now, for example after an external merge tool. */
+  | { kind: "on_disk" };
 
 // --- Remotes and long-running operations (contract C-2) ---------------------
 
@@ -337,6 +372,11 @@ export interface CredentialRequest {
   prompt: string;
   /** The answer should be hidden while it is typed. */
   secret: boolean;
+}
+
+/** Payload of the `credential-expired` event when Git stops waiting for an answer. */
+export interface CredentialExpired {
+  requestId: string;
 }
 
 export interface GithubAccount {
@@ -438,5 +478,6 @@ export type ChangeScope = "worktree" | "index" | "refs" | "head" | "config";
 export interface RepositoryChangedEvent {
   repositoryId: number;
   scopes: ChangeScope[];
+  /** The files that were edited. With the scope "worktree", null means that there are too many to name. */
   worktreePaths?: string[] | null;
 }

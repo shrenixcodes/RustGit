@@ -46,8 +46,11 @@ Contract status values: **IMPLEMENTED** (backend done and tested),
 | `git_not_found`           | Git executable missing                                          |
 | `not_a_repository`        | Path is not inside a Git repository (moved/deleted)             |
 | `invalid_path`            | Path missing or not a directory                                 |
+| `already_exists`          | A file, folder or repository is already where a new one should go |
 | `invalid_request`         | Arguments rejected before running Git (bad path, empty list...) |
-| `stale_diff`              | The hunk the UI referred to no longer exists; re-fetch the diff |
+| `stale_diff`              | What the UI referred to (hunk, conflict, stash) is no longer the same; read it again |
+| `diverged`                | A fast-forward was asked for, but both sides have commits of their own |
+| `push_rejected`           | The remote has commits this copy does not have, or changed since the last fetch; `message` says which and what helps |
 | `git_command_failed`      | Git exited non-zero; `message` contains its stderr              |
 | `git_output_unrecognized` | Git output could not be parsed                                  |
 | `repository_not_found`    | Repository id not registered                                    |
@@ -55,7 +58,12 @@ Contract status values: **IMPLEMENTED** (backend done and tested),
 | `internal`                | Unexpected failure (task panic, I/O)                            |
 
 `invalid_request` and `stale_diff` are introduced with the staging contract
-(change C-1).
+(change C-1); C-2 adds further kinds, C-3 adds `already_exists`, `diverged`
+and `push_rejected`.
+
+Every `message` is a full sentence that can be shown as it is. When Git itself
+failed, the first line says which command and exit code, and Git's own words
+follow from the second line on.
 
 ## System
 
@@ -112,8 +120,12 @@ Errors: `invalid_path`, `not_a_repository`, `git_not_found`.
 
 ### `init_repository` — IMPLEMENTED
 
-`({ path }) -> RepositoryEntry`. Creates the directory if needed and runs
-`git init --initial-branch=main`.
+`({ path, description?, readme?, gitignore?, license? }) -> RepositoryEntry`.
+Creates the directory if needed and runs `git init --initial-branch=main`.
+`readme: true` and the names of a `.gitignore` and a licence template add
+these files as a first commit. Nothing that is there is ever replaced:
+`already_exists` when the directory is a repository already or has one of
+these files.
 
 ### `open_repository` — IMPLEMENTED
 
@@ -143,6 +155,7 @@ interface FileStatus {
   staged: ChangeKind | null;     // index vs HEAD; null = clean
   unstaged: ChangeKind | null;   // worktree vs index; "untracked" for new files
   conflicted: boolean;
+  indexId?: string;              // another one whenever the index holds something else; absent for new and conflicted files
 }
 interface BranchStatus {
   head: string | null;     // null = detached HEAD
@@ -165,7 +178,7 @@ All staging commands are mutations (write lock) and return the new
 `({ id, paths: string[] }) -> StatusSnapshot`
 
 - `stage_paths` runs `git add --all` for the paths (stages modifications,
-  additions and deletions).
+  additions and deletions). For a file with a conflict this means "resolved".
 - `unstage_paths` runs `git restore --staged` (or `git rm --cached` before the
   first commit).
 - Paths are passed to Git through stdin, so the list may be arbitrarily long.
@@ -174,7 +187,8 @@ All staging commands are mutations (write lock) and return the new
 
 ### `stage_all` / `unstage_all`
 
-`({ id }) -> StatusSnapshot`. Equivalent to the above for every changed path.
+`({ id }) -> StatusSnapshot`. Equivalent to the above for every changed path,
+except that `stage_all` leaves files with an open conflict alone.
 
 ### `discard_paths` — destructive
 
@@ -183,6 +197,12 @@ All staging commands are mutations (write lock) and return the new
 Discards **unstaged** changes only: tracked files are restored from the index
 (`git restore --worktree`); untracked files are deleted (`git clean -f`).
 Staged changes are never touched. The UI must confirm before calling.
+
+Nothing is discarded, and the call gives `invalid_request` with the names,
+when bringing a deleted file back would delete new files: those in a folder
+that took its name, or a file that took the name of its folder. Git would
+delete them without a word. The same goes on Windows for a new file whose name
+ends with a dot or a space: Windows would delete the one without it.
 
 ### `file_diff` (read) — amended by C-2 (`contextLines`)
 
@@ -205,7 +225,8 @@ interface DiffLine {
   noNewlineAtEnd: boolean;    // "\ No newline at end of file" followed
 }
 interface DiffHunk {
-  header: string;             // full "@@ -a,b +c,d @@ section" line; hunk identity
+  id: string;                 // made from the hunk's content; names it for apply_hunk
+  header: string;             // full "@@ -a,b +c,d @@ section" line, for display
   oldStart: number; oldLines: number;
   newStart: number; newLines: number;
   lines: DiffLine[];
@@ -222,26 +243,30 @@ interface FileDiff {
 }
 ```
 
-### `apply_hunk` — partial staging, unstaging and discarding (amended by C-2)
+### `apply_hunk` — partial staging, unstaging and discarding (amended by C-2 and C-3)
 
-`({ id, path, side, action, hunkHeader, lineIndices? }) -> StatusSnapshot`
+`({ id, path, originalPath?, side, action, hunkId, lineIndices?, contextLines? }) -> StatusSnapshot`
 
 - `action`: `"stage"` (requires `side: "unstaged"`), `"unstage"` (requires
   `side: "staged"`), `"discard"` (requires `side: "unstaged"`; destructive,
   confirm first).
-- `hunkHeader` identifies the hunk (exact `DiffHunk.header`). The backend
-  recomputes the diff and fails with `stale_diff` if the hunk is gone or
-  changed; the UI should then re-fetch the diff.
+- `hunkId` is the `DiffHunk.id` of the hunk that was shown. It is made from the
+  content, so it changes when any line does. The backend recomputes the diff
+  and fails with `stale_diff` if the hunk is gone or changed; the UI should
+  then re-fetch the diff.
+- `originalPath` is the old name of a renamed file, as for `file_diff`.
 - `lineIndices` (optional) are indices into `DiffHunk.lines` of `add`/`delete`
   lines to apply; omitted = the whole hunk. Context indices are rejected with
   `invalid_request`.
-- Line selection is only supported for modified files. Untracked, added,
-  deleted and binary files return `invalid_request` for line selections;
-  use whole-hunk or `stage_paths`.
+- Line selection is only supported for modified and renamed files. Untracked,
+  added, deleted and binary files return `invalid_request` for line
+  selections; use whole-hunk or `stage_paths`.
+- Within a changed block the n-th old line belongs to the n-th new one, as the
+  split view shows them, so a selection keeps the order of the file.
 - Implementation: a patch is rebuilt from the current diff and applied with
   `git apply --cached` (stage), `git apply --cached --reverse` (unstage) or
   `git apply --reverse` (discard). Git validates it; nothing is written if it
-  does not apply.
+  does not apply. A discard keeps the line breaks the file has on disk.
 
 ### `change_totals` (read)
 
@@ -337,16 +362,16 @@ buffer (200 newest).
 ### `file_diff`, `apply_hunk` (amended)
 
 Optional `contextLines` (0 … 20, default 3). `apply_hunk` must receive the
-same `contextLines` as the diff the hunk came from, otherwise headers differ
+same `contextLines` as the diff the hunk came from, otherwise the hunks differ
 and it returns `stale_diff`.
 
 Answers to R-4's open questions: line selection on untracked files is
 rejected with `invalid_request` (whole-file staging only; no `git add -N`).
 Hunks from whitespace-ignoring diffs are rejected with `stale_diff`. Kept
-from C-1 (differs from R-2/R-4): hunk identity is the header string, not a
-`diffId`; one hunk per call; line kinds are `add`/`delete`/`context` with a
-`noNewlineAtEnd` flag instead of a `no_newline` line; size limit 2 MiB /
-20 000 lines via `tooLarge`.
+from C-1 (differs from R-2/R-4): one hunk per call; line kinds are
+`add`/`delete`/`context` with a `noNewlineAtEnd` flag instead of a
+`no_newline` line; size limit 2 MiB / 20 000 lines via `tooLarge`. (Until C-3
+the header string named the hunk.)
 
 ### `commit_context` (read; replaces `author_identity`, `last_commit_message`)
 
@@ -379,22 +404,28 @@ nothing is staged, `amend` is false and no merge is in progress.
 `({ id, revisions?: string[] | null, skip, limit, search?, since?, until? }) -> LogPage`
 
 ```ts
-interface LogSearch { text: string; field: "message" | "author" | "sha" }
+interface LogSearch { words: string[]; author: string | null } // all of it has to match; a single hexadecimal word is looked up as a commit id first
 interface LogCommit {
   oid: string; parents: string[];      // first parent first
   summary: string;
   authorName: string; authorEmail: string;
   authorTime: number; committerTime: number;   // unix seconds
 }
-interface LogPage { commits: LogCommit[]; hasMore: boolean }
+interface LogPage {
+  commits: LogCommit[];
+  hasMore: boolean;
+  nextCursor?: string[];               // pass it back as `cursor`
+  shallow?: true;                      // last page of a shallow clone: older commits exist, but not here
+}
 ```
 
 - `revisions: null` walks `HEAD`, all branches, remote branches and tags.
 - Order: `--topo-order` (children before parents), stable across pages for
   the same arguments.
-- `limit` 1 … 2000. `search.field: "sha"` matches a commit id prefix
-  (4–64 hex chars) among the walked commits; message/author searches are
-  case-insensitive fixed strings.
+- `limit` 1 … 2000. Every one of `search.words` has to be in the message, in
+  any order, and `search.author` in the author's name or email address; both
+  are case-insensitive fixed strings. A single word of 4–64 hexadecimal
+  characters is looked up as the start of a commit id first.
 - An unborn branch returns an empty page.
 
 #### `commit_details` (read)
@@ -471,6 +502,7 @@ Remote `HEAD` symbolic refs (`origin/HEAD`) are omitted.
 interface IntegrationResult {
   outcome: "up_to_date" | "fast_forward" | "completed" | "conflicts";
   conflicted: string[];        // paths with conflicts
+  reason: string | null;       // Git's last words when it stopped without a conflict
   status: StatusSnapshot;
 }
 ```
@@ -485,9 +517,18 @@ interface IntegrationResult {
 | `skip_operation` | `{ id }` — skips the current step of a rebase/cherry-pick/revert (`invalid_request` during a merge) |
 | `abort_operation` | `{ id }` — aborts it and restores the pre-operation state |
 
-Conflicts are an outcome, not an error. Starting any of these while another
+Conflicts are an outcome, not an error. So is a stop without any conflict,
+when a hook refuses or a new file is in the way: `conflicted` is empty then,
+and `reason` says why. Starting any of these while another
 is in progress gives `operation_in_progress`. Commit messages use Git's
 defaults (no editor is opened).
+
+- `merge_branch` with `ff_only` gives `diverged` when it cannot fast-forward.
+- `merge_branch`, `rebase_branch` and `compare_revisions` take a branch before
+  a tag of the same name.
+- A cherry-pick or revert whose changes are all there already needs no
+  decision: such a step is skipped, and the outcome is `up_to_date` when no
+  step left a commit.
 
 #### Conflicts
 
@@ -499,17 +540,40 @@ interface ConflictVersions {
   working: string;                  // file content with markers
   oursLabel: string; theirsLabel: string;
   binary: boolean;                  // contents are null/empty when binary
+  tooLarge: boolean;                // more than 2 MiB: contents are not sent
+  oursSize: number | null;          // bytes; null = this side deleted the file
+  theirsSize: number | null;
+  encoding: "utf8" | "bytes";       // bytes: not UTF-8, one character per byte
+  workingId: string;                // names the content of the file on disk
 }
 ```
 
 During a rebase Git's "ours" is the branch being rebased onto and "theirs"
 is the commit being replayed; the labels state this.
 
-`resolve_conflict({ id, path, content: string | null, take: "ours" | "theirs" | null }) -> StatusSnapshot`
-Exactly one of `content` / `take`. Writes the file (or checks out the side),
-then `git add`. Taking a side that deleted the file removes it with `git rm`
-instead. Fails with `git_command_failed` if the path is still unmerged
-afterwards.
+`resolve_conflict({ id, path, basedOn, resolution }) -> StatusSnapshot`
+
+```ts
+type ConflictResolution =
+  | { kind: "text"; content: string; encoding: "utf8" | "bytes" }  // encoding as in ConflictVersions
+  | { kind: "ours" } | { kind: "theirs" }
+  | { kind: "on_disk" };            // the file as it is now, e.g. after an external merge tool
+```
+
+`basedOn` is the `workingId` the choice was made with. When the file on disk
+is no longer that one, nothing is written and the answer is `stale_diff`.
+Otherwise it writes the file (or checks out the side), then `git add`. Taking
+a side that deleted the file removes it with `git rm` instead. Text that a
+file with `encoding: "bytes"` cannot hold gives `invalid_request`. Fails with
+`git_command_failed` if the path is still unmerged afterwards.
+
+`reopen_conflict({ id, path }) -> StatusSnapshot`
+
+Opens a resolved conflict again while the operation is still in progress: the
+file goes back to how Git left it, with both sides in it.
+`StatusSnapshot.resolved?: string[]` names the files this is possible for; it
+is absent when there are none. `invalid_request` when the file has changes
+that are not staged, because Git has no copy of those.
 
 ### Remotes and network operations
 
@@ -523,7 +587,9 @@ afterwards.
 | `remove_remote` | `{ id, name }` | `Remote[]` |
 
 `interface Remote { name: string; fetchUrl: string | null; pushUrl: string | null }`
-URLs are returned with credentials redacted.
+URLs are returned with credentials redacted as `***`. In the `url` of
+`set_remote_url`, `***` stands for what was hidden there: it stays as it is on
+the same server, and is an `invalid_request` for another one.
 
 #### Long-running operations
 
@@ -540,15 +606,28 @@ background and reports through `operation-progress` and
 | `start_clone` | `{ url, parentDirectory, directoryName: string \| null }` | yes |
 | `cancel_operation` | `{ operationId }` -> `boolean` (false if not running or not cancellable now) | — |
 
-- Locking (refined during implementation): fetch, push and remote branch
-  deletion only update refs and hold the **read** lock, so status and other
-  reads continue while mutations wait. Pull holds the read lock for its
-  fetch phase and takes the **write** lock only to integrate; it refuses to
-  integrate if a different branch was checked out in between.
+- Locking: fetch, push and remote branch deletion only update refs, which Git
+  guards by itself. They wait for the mutations that were asked for before
+  them, and then hold **no** lock while they use the network: neither reads
+  nor commits wait for a slow or dead connection. Pull takes the **write**
+  lock only to integrate; it refuses to integrate if a different branch was
+  checked out in between.
+- Network operations of one repository take turns, automatic fetches
+  included: two at once could fail on Git's lock files. Nobody waits longer
+  than three seconds, because what takes longer hangs or still downloads.
+- `start_pull` with `rebase` does what `git pull --rebase` does: commits that
+  were removed from the remote branch are not brought back.
+- A push takes one branch along, whatever `push.default` says. Without
+  `remote` it goes to the branch that `branch` follows, which may have another
+  name (`invalid_request` when it follows none). A refused push
+  gives `push_rejected`; what the remote's own rules refused keeps the
+  remote's words as `git_command_failed`.
+- A pull with `ff_only` gives `diverged` when both sides have commits.
 - Push never uses plain `--force`; `forceWithLease` passes
   `--force-with-lease` (UI confirms).
 - `start_clone` registers the new repository; its `operation-finished` event
-  carries `repositoryId`.
+  carries `repositoryId`. A folder that is there and not empty gives
+  `already_exists`.
 - Credentials: Git's configured credential helper is used; RustGit never sees
   or stores secrets and never prompts in a terminal. Failures give
   `authentication_failed`.
@@ -557,7 +636,8 @@ background and reports through `operation-progress` and
 - `operation-finished` for a pull does not carry the integration result;
   the UI refreshes status (conflicts appear as `inProgress` and conflicted
   files). A pull that stops with conflicts finishes as `failed` with
-  `operation_in_progress`, so it is never reported as done.
+  `operation_in_progress`, one that stops without any with `invalid_request`
+  and Git's last words, so it is never reported as done.
 - Cancelling kills the Git process tree (remote helpers and ssh included); Git leaves no partial refs for fetch or
   clone (a cancelled clone's directory is removed). Push is not cancellable
   because the remote may already have accepted it.
@@ -574,6 +654,12 @@ background and reports through `operation-progress` and
 | `stash_file_diff` | `{ id, oid, path, contextLines? }` | `FileDiff` (`side: "commit"`) |
 
 `interface StashEntry { index: number; oid: string; message: string; createdAt: number }`
+`create_stash` gives `invalid_request` when it would delete new files, as
+`discard_paths` does.
+`apply_stash` stages again what was staged in the stash. Where that finds no
+place, or while something else is staged, only the files come back: the result
+then has a `reason`, and a stash that was to be popped stays in the list,
+because it can hold a version that is in no file.
 Stashes are identified by `oid`; the backend resolves the current
 `stash@{n}` and fails with `stale_diff` if the stash no longer exists.
 `drop_stash` is destructive (UI confirms).
@@ -624,11 +710,24 @@ watches the open repository; at most 8 repositories are watched at once
   `969f594`, `7921b64`, `a97525b`, `1116a0c`, `20e9b00`, `0d79e94`,
   `2dd7adc`; verified natively in `73504d1`.
 
+- **C-3 (2026-12-27).** Closes ways to lose work. Changed signatures:
+  `apply_hunk` takes `hunkId` instead of `hunkHeader` (two hunks can have the
+  same header) and gains `originalPath`; `resolve_conflict` takes `basedOn`
+  and `resolution` instead of `content` and `take`; `log_page` takes
+  `search: { words, author }` instead of `{ text, field }`. New:
+  `reopen_conflict`, `DiffHunk.id`, `StatusSnapshot.resolved`,
+  `LogPage.shallow`, the additional fields of `ConflictVersions`, and the
+  error kinds `already_exists`, `diverged` and `push_rejected`. Changed
+  behaviour: `stage_all` leaves open conflicts alone, `init_repository` never
+  replaces a file, cherry-picks and reverts that change nothing end as
+  `up_to_date`, network operations of a repository take turns. The native
+  smoke test covers the changed commands.
+
 ## Known limitations of C-1
 
 - Partial (line) staging rebuilds patches from UTF-8-decoded diff text. For
   files that are not valid UTF-8 the rebuilt patch will not apply; Git
   rejects it and `git_command_failed` is returned. Nothing is written.
 - A diff is read fully into memory before the size limit is checked.
-- With `ignoreWhitespace: true`, hunk headers differ from the normal diff;
-  `apply_hunk` with such a header returns `stale_diff`.
+- With `ignoreWhitespace: true`, the hunks differ from the normal diff;
+  `apply_hunk` with such a hunk returns `stale_diff`.

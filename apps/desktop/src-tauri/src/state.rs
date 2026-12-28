@@ -77,7 +77,8 @@ pub fn schedule_commit_graph(app: &AppHandle, id: i64) {
             id,
         };
         let state = handle.state::<AppState>();
-        let _read_guard = state.locks.read(id).await;
+        // Git guards this file by itself. A lock here would hold up the next commit.
+        state.locks.settled(id).await;
         let git: GitExecutor = state.git.clone();
         let database: Arc<Database> = Arc::clone(&state.database);
         let result = blocking(move || {
@@ -104,5 +105,7 @@ where
 {
     tauri::async_runtime::spawn_blocking(work)
         .await
-        .map_err(|error| CommandError::internal(format!("background task failed: {error}")))?
+        .map_err(|error| {
+            CommandError::internal(format!("Something failed inside RustGit: {error}"))
+        })?
 }

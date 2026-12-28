@@ -1,73 +1,111 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, ChevronRight, LoaderCircle } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { ArrowUp } from "lucide-react";
+import { isTextInput } from "../app/shortcuts";
+import { KEYBOARD_HOME } from "../app/useKeyboardHome";
+import { Button } from "../components/Button";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
-import { OpenNode } from "../components/Mark";
-import { useLogPages, useRefs, useRepositoryStatus, type LogFilters } from "../services/queries";
-import type { HeadState, LogCommit, LogPage, RefEntry, StatusSnapshot } from "../services/types";
-import { rowHeightFor, usePreferences, type Zoom } from "../stores/preferences";
+import { scrollerIn, turnPage } from "../components/scroller";
+import { ContextMenu, type ContextMenuAt } from "../components/Menu";
+import type { GraphRow } from "../features/history/graphLayout";
+import { MAX_DRAWN_LANES, contentLeftFor, laneWidthFor } from "../features/history/lines";
+import { isCurrent } from "../features/history/RefNames";
+import { useLogPages, usePrefetchCommit, useRefs, useRepositoryStatus, type LogFilters } from "../services/queries";
+import type { IpcError } from "../services/ipc";
+import type { HeadState, LogPage, RefEntry, StatusSnapshot } from "../services/types";
+import { askGit } from "../stores/gitAction";
+import { notify } from "../stores/notices";
+import { leadFor, rowHeightFor, usePreferences } from "../stores/preferences";
 import { useUi } from "../stores/ui";
+import { LOOSE_END, oidOf, useWorkspace, type NodeId } from "../stores/workspace";
+import { BranchesHere } from "./BranchesHere";
+import { CommitPage } from "./CommitPage";
+import { CommitRow } from "./CommitRow";
+import { commitItems } from "./commitItems";
+import { FolderMissing } from "./FolderMissing";
+import { THREAD_ID } from "./focusThread";
+import { NowRow } from "./NowRow";
+import { OpenPage } from "./OpenPage";
+import { OperationBanner } from "./OperationBanner";
+import { ReviewStream, type MessageFields } from "./ReviewStream";
 import { parseThreadSearch } from "./searchQuery";
-import { LOOSE_END, commitNode, mapNode, oidOf, useWorkspace, type NodeId } from "../stores/workspace";
-import { countChanges } from "../features/changes/changeLabels";
-import { GraphCell, MAX_DRAWN_LANES, graphCanvasWidth, laneCenterX, laneWidthFor } from "../features/history/GraphCell";
-import { initialLayoutState, layoutCommits, type GraphRow } from "../features/history/graphLayout";
-import { HistoryLayoutCache, type LaidOutHistory } from "../features/history/historyLayout";
-import { RefBadges, refsByCommit } from "../features/history/RefBadges";
-import { formatAbsolute, formatRelative } from "../features/history/time";
-import { CommitFold } from "./CommitFold";
-import { condenseHistory } from "./condense";
-import { MapFold } from "./MapFold";
-import { ReviewStream } from "./ReviewStream";
-import { useThreadWindow, type Unfolding, rowTop } from "./threadWindow";
+import { useThreadModel, type ThreadModel, type ThreadRowModel } from "./threadModel";
+import { computeThreadWindow, rowTop, useThreadWindow } from "./threadWindow";
 import { useCommitComposer, type CommitComposer } from "./useCommitComposer";
+import { useLanding } from "./useLanding";
 
 const SEARCH_DEBOUNCE_MS = 300;
 /** Loading pages to reveal a commit stops after this many commits. */
 export const REVEAL_LIMIT = 20_000;
 /** On the map, history is read further ahead so forks and merges have context. */
 const MAP_PREFETCH = 900;
-const LANE = laneWidthFor(0);
-/** Minimum left inset where row and fold content begin (in pixels). */
-const CONTENT_LEFT = 72;
-const GRAPH_COL_MIN = CONTENT_LEFT - 12;
-/** Height of a commit fold before its content has been measured. */
-const DEFAULT_COMMIT_FOLD_HEIGHT = 360;
-
-type ThreadRowModel =
-  | { kind: "now"; id: NodeId }
-  | { kind: "commit"; id: NodeId; commit: LogCommit; graph: GraphRow | undefined; hidden: number };
+/** Left edge of the text when there are no lines beside it. */
+const SEARCH_LEFT = 20;
+/** What a search found, beside a page: there is no line to follow, so the names stay in sight. */
+const FOUND_WIDTH = 300;
+const NO_REFS: readonly RefEntry[] = [];
+const NO_PAGES: readonly LogPage[] = [];
 
 /**
- * The thread: the repository as one canvas. The loose end (the working
- * tree) is the open node at the top; commits follow, newest first. Any node
- * unfolds in place. Zoomed out, only branch heads, forks and merges remain.
+ * The repository: the next commit in the first row, then the history, newest
+ * first. What is opened lies beside the lines, which stay in sight and lead on
+ * to the next commit. The map shows only branches, tags, forks and merges.
  */
 export function ThreadView({ repositoryId }: { repositoryId: number }) {
   const status = useRepositoryStatus(repositoryId);
-  if (status.data === undefined) {
+  const closeRepository = useWorkspace((state) => state.closeRepository);
+  // While the folder is looked for again there is no answer yet, and the last one stays.
+  const [missing, setMissing] = useState<boolean>(false);
+  const nowMissing: boolean = status.isError ? status.error.kind === "invalid_path" : missing && !status.isSuccess;
+  if (nowMissing !== missing) setMissing(nowMissing);
+  if (nowMissing) return <FolderMissing repositoryId={repositoryId} busy={status.isFetching} />;
+  if (status.data !== undefined) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-fg-muted">
-        {status.isError ? (
-          <div className="w-full max-w-md">
-            <ErrorNotice title="Could not read the repository" error={status.error} />
-          </div>
-        ) : (
-          <div className="flex items-center gap-2.5 text-xs font-mono text-fg-muted">
-            <LoaderCircle aria-hidden className="size-4 text-accent motion-safe:animate-spin" />
-            <span>Reading the repository…</span>
-          </div>
-        )}
-      </div>
+      <>
+        {status.isError && <OutOfDate error={status.error} onAgain={() => void status.refetch()} />}
+        <Thread repositoryId={repositoryId} status={status.data} />
+      </>
     );
   }
-  return <Thread repositoryId={repositoryId} status={status.data} />;
+  if (!status.isError) return <p className="rg-late p-8 text-fg-muted">Reading the repository…</p>;
+  return (
+    <div className="p-6">
+      <ErrorNotice
+        title="RustGit cannot read this repository"
+        error={status.error}
+        actions={
+          <>
+            <Button onClick={() => void status.refetch()}>Try again</Button>
+            <Button onClick={closeRepository}>Choose another repository</Button>
+          </>
+        }
+      />
+    </div>
+  );
+}
+
+/** What was read before stays on the screen, and this says that it may not be true any more. */
+function OutOfDate({ error, onAgain }: { error: IpcError; onAgain: () => void }) {
+  return (
+    <div role="alert" className="mx-3 mt-3 flex shrink-0 items-center gap-4 rounded-lg bg-del py-1 pr-1 pl-4">
+      <p title={error.message} className="min-w-0 flex-1 truncate">
+        <strong className="text-del-ink">What you see may be out of date.</strong> {error.message}
+      </p>
+      <Button variant="text" onClick={onAgain}>
+        Try again
+      </Button>
+    </div>
+  );
 }
 
 function Thread({ repositoryId, status }: { repositoryId: number; status: StatusSnapshot }) {
   const refs = useRefs(repositoryId);
-  const zoom: Zoom = usePreferences((state) => state.zoom);
-  const rowHeight: number = usePreferences((state) => rowHeightFor(state.personality));
+  const zoom = usePreferences((state) => state.zoom);
+  const personality = usePreferences((state) => state.personality);
+  const rowHeight: number = rowHeightFor(personality);
   const search: string = useUi((state) => state.search);
+  const setSearch = useUi((state) => state.setSearch);
+  const goTo = useUi((state) => state.revealCommit);
   const focus: NodeId | null = useWorkspace((state) => state.focus);
   const unfolded: NodeId | null = useWorkspace((state) => state.unfolded);
   const setFocus = useWorkspace((state) => state.setFocus);
@@ -75,16 +113,9 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   const unfold = useWorkspace((state) => state.unfold);
   const composer: CommitComposer = useCommitComposer(repositoryId, status);
   const container = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const summaryInput = useRef<HTMLInputElement>(null);
-  // "c" may be pressed far down the thread, where the summary row is not
-  // mounted yet: focus it once the scroll back to the top has rendered it.
-  const focusSummaryPending = useRef<boolean>(false);
-  useEffect(() => {
-    if (focusSummaryPending.current && summaryInput.current !== null) {
-      focusSummaryPending.current = false;
-      summaryInput.current.focus();
-    }
-  });
+  const message = useRef<MessageFields>({ summary: null, description: null });
 
   const [debounced, setDebounced] = useState<string>(search.trim());
   useEffect(() => {
@@ -92,197 +123,268 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
     return () => window.clearTimeout(timer);
   }, [search]);
   const searching: boolean = debounced !== "";
+  const lead: number = searching ? 0 : leadFor(personality);
+  const map: boolean = zoom === "map" && !searching;
   // Plain words search messages; author:, since:, until: and branch: narrow the history.
   const filters: LogFilters = useMemo(() => parseThreadSearch(debounced), [debounced]);
   const log = useLogPages(repositoryId, filters);
   const headOid: string | null = status.branch.oid;
   const head: HeadState | undefined = refs.data?.head;
-  const currentBranch: string | null = head?.kind === "branch" ? head.name : status.branch.head;
+  const model: ThreadModel = useThreadModel({ pages: log.data?.pages ?? NO_PAGES, refs: refs.data?.refs ?? NO_REFS, head, headOid, map, searching });
+  const { rows, indexById, headIndex, loaded } = model;
 
-  // Thread layout: incremental across pages.
-  const cache = useRef<HistoryLayoutCache>(new HistoryLayoutCache());
-  const history: LaidOutHistory = useMemo(
-    () => cache.current.update((log.data?.pages ?? []) as LogPage[], headOid, !searching),
-    [log.data, headOid, searching],
-  );
-  const refMap = useMemo(() => refsByCommit(refs.data?.refs ?? [], head), [refs.data, head]);
+  const lanes: number = Math.min(MAX_DRAWN_LANES, model.lanes);
+  const laneWidth: number = laneWidthFor(lanes);
+  const contentLeft: number = searching ? SEARCH_LEFT : contentLeftFor(lanes, laneWidth);
+  /** The next commit follows the one that is checked out. */
+  const linked: boolean = headIndex > 0 && !searching;
 
-  // Map layout: the same loaded history, condensed to heads, forks and merges.
-  const mapModel = useMemo(() => {
-    if (zoom !== "map" || searching) return null;
-    const important: Set<string> = new Set(refMap.keys());
-    if (headOid !== null) important.add(headOid);
-    const condensed = condenseHistory(history.commits, important);
-    const { rows } = layoutCommits(condensed, initialLayoutState(headOid));
-    const byOid: Map<string, LogCommit> = new Map(history.commits.map((commit) => [commit.oid, commit]));
-    return condensed.map((node, index) => ({
-      commit: byOid.get(node.oid) as LogCommit,
-      graph: rows[index],
-      hidden: node.hidden,
-    }));
-  }, [zoom, searching, history.commits, refMap, headOid]);
+  // Conflicts that are gone take what was written to resolve them with them.
+  useEffect(() => {
+    // Also of files that are resolved: their conflict can be opened again.
+    useUi.getState().keepConflictDrafts(repositoryId, [...status.files.filter((file) => file.conflicted).map((file) => file.path), ...(status.resolved ?? [])]);
+  }, [repositoryId, status]);
 
-  const rows: ThreadRowModel[] = useMemo(() => {
-    const out: ThreadRowModel[] = [{ kind: "now", id: LOOSE_END }];
-    if (mapModel !== null) {
-      for (const node of mapModel) out.push({ kind: "commit", id: mapNode(node.commit.oid), commit: node.commit, graph: node.graph, hidden: node.hidden });
-    } else {
-      history.commits.forEach((commit, index) =>
-        out.push({ kind: "commit", id: commitNode(commit.oid), commit, graph: searching ? undefined : history.rows[index], hidden: 0 }),
-      );
-    }
-    return out;
-  }, [mapModel, history, searching]);
+  // Nothing is left to look at after a commit that took everything, or when a merge is over: the history comes back, with what is new on top.
+  const committed = composer.done;
+  useEffect(() => {
+    if (committed !== null && committed.status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) unfold(null);
+  }, [committed, unfold]);
+  const underWay = useRef<boolean>(status.inProgress !== "none");
+  useEffect(() => {
+    const over: boolean = underWay.current && status.inProgress === "none";
+    underWay.current = status.inProgress !== "none";
+    if (over && status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) unfold(null);
+  }, [status, unfold]);
 
-  const indexById: Map<NodeId, number> = useMemo(() => new Map(rows.map((row, index) => [row.id, index])), [rows]);
-  let mapMaxLanes = 1;
-  if (mapModel !== null) {
-    for (const node of mapModel) mapMaxLanes = Math.max(mapMaxLanes, node.graph?.width ?? 1);
-  }
-  const graphLanes: number = Math.min(
-    MAX_DRAWN_LANES,
-    Math.max(1, mapModel !== null ? mapMaxLanes : history.maxLanes),
-  );
-  const graphWidth: number = searching ? 0 : graphCanvasWidth(graphLanes, LANE);
-  const graphColWidth: number = searching ? 0 : Math.max(GRAPH_COL_MIN, graphWidth);
-  const contentLeft: number = searching ? 20 : graphColWidth + 12;
-  const headIndex: number = headOid === null ? -1 : (indexById.get(zoom === "map" && !searching ? mapNode(headOid) : commitNode(headOid)) ?? -1);
-  const headLane: number = headIndex > 0 ? ((rows[headIndex] as Extract<ThreadRowModel, { kind: "commit" }>).graph?.lane ?? 0) : 0;
-  const uncommittedTop = useMemo(() => ({ lane: headLane, span: "top" as const }), [headLane]);
-  const uncommittedFull = useMemo(() => ({ lane: headLane, span: "full" as const }), [headLane]);
+  // What went wrong with a commit is explained beside the changes.
+  const needsAnswer: boolean = composer.mutation.error !== null || (composer.refused && composer.identityMissing);
+  useEffect(() => {
+    if (needsAnswer) unfold(LOOSE_END);
+  }, [needsAnswer, unfold]);
 
-  // Unfolding geometry.
-  const [viewportHint, setViewportHint] = useState<number>(800);
-  // Measured per node, so another commit's height never applies to the one being opened.
-  const [measured, setMeasured] = useState<{ node: NodeId | null; height: number }>({ node: null, height: DEFAULT_COMMIT_FOLD_HEIGHT });
-  const measuredCommitHeight: number = measured.node === unfolded ? measured.height : DEFAULT_COMMIT_FOLD_HEIGHT;
-  const onCommitFoldHeight = useCallback(
-    (height: number): void =>
-      setMeasured((current) => (current.node === unfolded && current.height === height ? current : { node: unfolded, height })),
-    [unfolded],
-  );
-  const unfoldedIndex: number = unfolded === null ? -1 : (indexById.get(unfolded) ?? -1);
-  const unfoldedRow: ThreadRowModel | undefined = rows[unfoldedIndex];
-  const unfoldHeight: number =
-    unfoldedRow === undefined
-      ? 0
-      : unfoldedRow.kind === "now"
-        ? Math.max(360, viewportHint - rowHeight * 2)
-        : unfoldedRow.id.startsWith("m:")
-          ? Math.min(Math.max(150, 80 + (refMap.get(unfoldedRow.commit.oid)?.length ?? 0) * 64), 420)
-          : Math.min(measuredCommitHeight, Math.max(380, viewportHint - rowHeight * 2));
-  const unfolding: Unfolding | null = useMemo(
-    () => (unfoldedIndex >= 0 ? { after: unfoldedIndex, height: unfoldHeight } : null),
-    [unfoldedIndex, unfoldHeight],
-  );
-  const { start, end, totalHeight, viewport, ensureVisible } = useThreadWindow(container, rows.length, rowHeight, unfolding);
-  useEffect(() => setViewportHint(viewport), [viewport]);
+  const { start, end, totalHeight, viewport, ensureVisible, scrollBy } = useThreadWindow(container, rows.length, rowHeight, lead);
 
   const [scrolledDown, setScrolledDown] = useState<boolean>(false);
   useEffect(() => {
     const element: HTMLDivElement | null = container.current;
     if (element === null) return;
-    const onScroll = (): void => {
-      const next: boolean = element.scrollTop > 400;
-      setScrolledDown((prev) => (prev === next ? prev : next));
-    };
+    const onScroll = (): void => setScrolledDown(element.scrollTop > 400);
     onScroll();
     element.addEventListener("scroll", onScroll, { passive: true });
     return () => element.removeEventListener("scroll", onScroll);
   }, []);
-
   const scrollToTop = (): void => {
-    setFocus(LOOSE_END);
-    const element = container.current;
-    if (element !== null) {
-      element.scrollTop = 0;
-      element.focus({ preventScroll: true });
-    }
+    setFocus(rows[0]?.id ?? LOOSE_END);
+    if (container.current === null) return;
+    container.current.scrollTop = 0;
+    container.current.focus({ preventScroll: true });
   };
-
-  // After switching zoom, keep the same commit open when the other view shows
-  // it too; otherwise fold away a node that no longer exists.
-  useEffect(() => {
-    if (unfolded === null || unfoldedIndex >= 0 || rows.length <= 1) return;
-    const oid: string | null = oidOf(unfolded);
-    const counterpart: NodeId | null = oid === null ? null : unfolded.startsWith("m:") ? commitNode(oid) : mapNode(oid);
-    unfold(counterpart !== null && indexById.has(counterpart) ? counterpart : null);
-  }, [unfolded, unfoldedIndex, rows.length, indexById, unfold]);
-  useEffect(() => {
-    if (focus === null || indexById.has(focus) || rows.length <= 1) return;
-    const oid: string | null = oidOf(focus);
-    const counterpart: NodeId | null = oid === null ? null : focus.startsWith("m:") ? commitNode(oid) : mapNode(oid);
-    if (counterpart !== null && indexById.has(counterpart)) setFocus(counterpart);
-  }, [focus, indexById, rows.length, setFocus]);
-
-  // Keep the focused node in view only when focus or unfold target changes (not on every scroll tick).
-  const lastFocus = useRef<NodeId | null>(null);
-  const lastUnfolded = useRef<NodeId | null>(null);
-  const focusIndex: number = focus === null ? -1 : (indexById.get(focus) ?? -1);
-  useEffect(() => {
-    if (focus === lastFocus.current && unfolded === lastUnfolded.current) {
-      return;
-    }
-    lastFocus.current = focus;
-    lastUnfolded.current = unfolded;
-    if (focusIndex >= 0) {
-      ensureVisible(focusIndex, focusIndex === unfoldedIndex ? Math.min(unfoldHeight, viewport - rowHeight) : 0);
-    }
-  }, [focus, unfolded, focusIndex, unfoldedIndex, unfoldHeight, viewport, rowHeight, ensureVisible]);
-
-  // Page in history as the end approaches (further ahead on the map).
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = log;
-  const loaded: number = history.commits.length;
-  useEffect(() => {
-    const wantMore: boolean = end >= rows.length - 60 || (zoom === "map" && !searching && loaded < MAP_PREFETCH);
-    if (wantMore && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [end, rows.length, zoom, searching, loaded, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   // Reveal: page in history until a requested commit is loaded (bounded).
-  const [reveal, setReveal] = useState<string | null>(null);
-  const [revealFailed, setRevealFailed] = useState<string | null>(null);
+  const [reveal, setReveal] = useState<{ oid: string; open: boolean } | null>(null);
+
+  // What is open. It stays open while its row is looked for, after a search for example.
+  const unfoldedIndex: number = unfolded === null ? -1 : (indexById.get(unfolded) ?? -1);
+  const found: ThreadRowModel | undefined = rows[unfoldedIndex];
+  const [lastOpen, setLastOpen] = useState<ThreadRowModel | undefined>(found);
+  if (found !== undefined && found !== lastOpen) setLastOpen(found);
+  const open: ThreadRowModel | undefined = found ?? (unfolded !== null && lastOpen?.id === unfolded ? lastOpen : undefined);
+
+  // After switching between history and map, keep the same commit open when the
+  // other view shows it too; otherwise close what is not there any more.
+  const wasSearching = useRef<boolean>(searching);
   useEffect(() => {
-    if (reveal === null) return;
-    const node: NodeId = zoom === "map" && !searching ? mapNode(reveal) : commitNode(reveal);
-    if (indexById.has(node)) {
-      setFocus(node);
-      setReveal(null);
-    } else if (hasNextPage && loaded < REVEAL_LIMIT) {
-      if (!isFetchingNextPage) void fetchNextPage();
-    } else if (!log.isFetching) {
-      setRevealFailed(reveal);
-      setReveal(null);
-    }
-  }, [reveal, indexById, zoom, searching, hasNextPage, loaded, isFetchingNextPage, fetchNextPage, log.isFetching, setFocus]);
-
-  const goTo = (oid: string): void => {
-    setRevealFailed(null);
-    if (zoom === "map") usePreferences.getState().setZoom("thread");
-    setReveal(oid);
-  };
-
-  const counts = countChanges(status.files);
-  const dirty: boolean = status.files.length > 0;
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    // Keys inside an unfolded region belong to it.
-    if (event.target !== event.currentTarget) {
-      if (event.key === "Escape" && unfolded !== null && !event.defaultPrevented) {
-        unfold(null);
-        container.current?.focus();
-        event.preventDefault();
-      }
+    if (unfolded === null || unfoldedIndex >= 0 || loaded === 0 || reveal !== null || wasSearching.current !== searching) return;
+    const oid: string | null = oidOf(unfolded);
+    const same: NodeId | null = oid === null ? null : model.nodeFor(oid);
+    unfold(same !== null && indexById.has(same) ? same : null);
+  }, [unfolded, unfoldedIndex, loaded, reveal, searching, indexById, model, unfold]);
+  useEffect(() => {
+    if (focus === null || indexById.has(focus) || loaded === 0) return;
+    const counterpart: NodeId | null = model.counterpartOf(focus);
+    if (counterpart !== null) setFocus(counterpart);
+  }, [focus, indexById, loaded, model, setFocus]);
+  // Whoever searches wants to see what is found, and once the search is gone, that among its neighbours.
+  useEffect(() => {
+    const before: boolean = wasSearching.current;
+    wasSearching.current = searching;
+    if (before === searching) return;
+    if (searching) {
+      unfold(null);
       return;
     }
+    const oid: string | null = oidOf(unfolded ?? focus);
+    if (oid !== null) setReveal((current) => current ?? { oid, open: unfolded !== null });
+  }, [searching, focus, unfolded, unfold]);
+
+  const view: string = `${zoom} ${debounced}`;
+  // What a search finds is read from the top.
+  const shownView = useRef<string>(view);
+  useLayoutEffect(() => {
+    if (shownView.current === view) return;
+    shownView.current = view;
+    if (searching && container.current !== null) container.current.scrollTop = 0;
+  }, [view, searching]);
+
+  // A commit that lands on top glides in. Commits that arrive above the rows on screen do not move them.
+  const commits = useRef<HTMLDivElement>(null);
+  useLanding(commits, { view, rowHeight, first: rows[searching ? 0 : 1]?.id ?? null, indexById });
+  const lastRows = useRef({ rows, view });
+  useLayoutEffect(() => {
+    const before = lastRows.current;
+    lastRows.current = { rows, view };
+    const scrollTop: number = container.current?.scrollTop ?? 0;
+    if (before.rows === rows || before.view !== view || scrollTop < rowHeight + lead) return;
+    const first: number = computeThreadWindow(before.rows.length, rowHeight, scrollTop, 0, 0, lead).start;
+    const index: number | undefined = indexById.get(before.rows[first]?.id ?? "");
+    if (index !== undefined) scrollBy((index - first) * rowHeight);
+  }, [rows, view, indexById, rowHeight, lead, scrollBy]);
+
+  // The focused row comes into sight when the focus moves and when it opens, but never against someone who has scrolled since.
+  const focusIndex: number = focus === null ? -1 : (indexById.get(focus) ?? -1);
+  const last = useRef<{ focus: NodeId | null; unfolded: NodeId | null; view: string }>({ focus: null, unfolded: null, view });
+  useLayoutEffect(() => {
+    const before = last.current;
+    last.current = { focus, unfolded, view };
+    if (focusIndex < 0 || (focus === before.focus && view === before.view && (unfolded === before.unfolded || unfolded === null))) return;
+    ensureVisible(focusIndex);
+  }, [focus, unfolded, view, focusIndex, ensureVisible]);
+
+  // The activity list takes its height from the history: a focused row that was in sight stays in sight.
+  const lastViewport = useRef<number>(viewport);
+  useLayoutEffect(() => {
+    const top: number = rowTop(focusIndex, rowHeight, lead) - (container.current?.scrollTop ?? 0);
+    if (viewport < lastViewport.current && focusIndex >= 0 && top >= 0 && top < lastViewport.current) ensureVisible(focusIndex);
+    lastViewport.current = viewport;
+  }, [viewport, focusIndex, rowHeight, lead, ensureVisible]);
+
+  // The commit the focus rests on is read ahead, so that it opens complete.
+  usePrefetchCommit(repositoryId, focus === null ? null : oidOf(focus));
+
+  // Page in history as the end approaches (further ahead on the map).
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = log;
+  useEffect(() => {
+    const wantMore: boolean = end >= rows.length - 60 || (map && loaded < MAP_PREFETCH);
+    if (wantMore && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [end, rows.length, map, loaded, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+
+  useEffect(() => {
+    if (reveal === null || debounced !== search.trim()) return;
+    const node: NodeId = model.nodeFor(reveal.oid);
+    if (indexById.has(node)) {
+      if (reveal.open) {
+        setPassing(false);
+        unfold(node);
+      } else setFocus(node);
+      setReveal(null);
+    } else if (hasNextPage && loaded < REVEAL_LIMIT && !isFetchNextPageError) {
+      if (!isFetchingNextPage) void fetchNextPage();
+    } else if (!log.isFetching) {
+      notify(`${reveal.oid.slice(0, 7)} is not among the first ${loaded.toLocaleString("en")} commits.`, { tone: "attention" });
+      setReveal(null);
+    }
+  }, [reveal, debounced, search, model, indexById, hasNextPage, loaded, isFetchingNextPage, isFetchNextPageError, fetchNextPage, log.isFetching, setFocus, unfold]);
+  // Asked for here or elsewhere. Neither the map nor search results show every commit.
+  const asked = useUi((state) => state.reveal);
+  useEffect(() => {
+    if (asked === null) return;
+    usePreferences.getState().setZoom(asked.on);
+    setDebounced("");
+    setReveal({ oid: asked.oid, open: true });
+    useUi.setState({ reveal: null });
+  }, [asked]);
+
+  // A repository that was just opened has the keyboard, unless something else has.
+  useEffect(() => {
+    // Without a ring: the first row would look like the field in it.
+    if (document.activeElement === null || document.activeElement === document.body) container.current?.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+  }, []);
+
+  // Moves the keyboard to where the next commit is written: into its page when one is open, otherwise into the first
+  // row, which has to be drawn first when somebody is far down in the history.
+  const [writeNext, setWriteNext] = useState<keyof MessageFields | null>(null);
+  useEffect(() => {
+    if (writeNext === null) return;
+    const field: HTMLElement | null = unfolded === LOOSE_END ? message.current[writeNext] : unfolded === null ? summaryInput.current : null;
+    if (field === null) return;
+    field.focus();
+    setWriteNext(null);
+  });
+  const startWriting = useCallback(
+    (page: boolean = useWorkspace.getState().unfolded !== null): void => {
+      // Among search results there is no place for it.
+      setSearch("");
+      setDebounced("");
+      if (page) unfold(LOOSE_END);
+      else setFocus(LOOSE_END);
+      setWriteNext("summary");
+    },
+    [setSearch, setFocus, unfold],
+  );
+
+  const request = useUi((state) => state.commitRequest);
+  const answered = useRef<number>(request.at);
+  useEffect(() => {
+    if (request.at === answered.current) return;
+    answered.current = request.at;
+    if (request.amend && !composer.amending) composer.toggleAmend(true);
+    startWriting();
+  }, [request, composer, startWriting]);
+
+  // The key for the next commit: it commits, or shows what is missing.
+  const pressed = useUi((state) => state.commitPress);
+  const heard = useRef<number>(pressed);
+  useEffect(() => {
+    if (pressed === heard.current) return;
+    heard.current = pressed;
+    const written: boolean = composer.draft.summary.trim() !== "";
+    const conflicts: boolean = status.files.some((file) => file.conflicted);
+    if (composer.canCommit || status.files.length === 0 || (written && !conflicts)) {
+      // Far down in the history nobody would see what came of it.
+      if (unfolded === null) setFocus(LOOSE_END);
+      composer.submit();
+    } else if (conflicts) unfold(LOOSE_END);
+    else {
+      // The second time it says what is missing.
+      if (unfolded === LOOSE_END) composer.submit();
+      startWriting(true);
+    }
+  }, [pressed, composer, status, unfolded, startWriting, setFocus, unfold]);
+
+  /** Opened with the keyboard, the changes take it over at once. */
+  const byKeyboard = useRef<boolean>(false);
+  /** Somebody goes from commit to commit, and what they pass by is not worth reading from Git. */
+  const [passing, setPassing] = useState<boolean>(false);
+  const close = useCallback((): void => {
+    unfold(null);
+    container.current?.focus({ preventScroll: true });
+  }, [unfold]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    // Copying, zooming and the like are not for the history, and keys in the field of the first row belong to it.
+    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || event.target !== event.currentTarget) return;
+    const reading: boolean = unfolded !== null;
     const current: number = focusIndex < 0 ? 0 : focusIndex;
     const page: number = Math.max(1, Math.floor(viewport / rowHeight) - 1);
     const move = (index: number): void => {
       const row = rows[Math.max(0, Math.min(rows.length - 1, index))];
-      if (row !== undefined) setFocus(row.id);
+      if (row === undefined || row.id === focus) return;
+      if (!reading) return setFocus(row.id);
+      byKeyboard.current = false;
+      setPassing(true);
+      unfold(row.id);
     };
+    const row: ThreadRowModel | undefined = rows[current];
+    // With a page open, these keys turn it.
+    if (reading && turnPage(scrollerIn(stage.current), event.key, event.shiftKey)) {
+      event.preventDefault();
+      return;
+    }
     switch (event.key) {
       case "ArrowDown":
-        move(current + 1);
+        // The first one, when the last commit that had the keyboard is not shown.
+        move(focusIndex + 1);
         break;
       case "ArrowUp":
         move(current - 1);
@@ -301,17 +403,19 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
         break;
       case "Enter":
       case "ArrowRight":
-        if (rows[current] !== undefined && unfolded !== rows[current]?.id) toggleUnfold((rows[current] as ThreadRowModel).id);
+        if (row === undefined) return;
+        byKeyboard.current = true;
+        setPassing(false);
+        if (unfolded !== row.id) unfold(row.id);
+        else enterPage(stage.current);
         break;
       case "ArrowLeft":
       case "Escape":
-        if (unfolded !== null) unfold(null);
-        else return;
+        if (unfolded === null) return;
+        unfold(null);
         break;
       case "c":
-        setFocus(LOOSE_END);
-        if (summaryInput.current !== null) summaryInput.current.focus();
-        else focusSummaryPending.current = true;
+        startWriting();
         break;
       default:
         return;
@@ -319,488 +423,258 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
     event.preventDefault();
   };
 
-  return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {(searching || revealFailed !== null) && (
-        <p role="status" className="shrink-0 py-1.5 pr-5 text-xs text-fg-muted" style={{ paddingLeft: contentLeft }}>
-          {revealFailed !== null
-            ? `Commit ${revealFailed.slice(0, 10)} is not in the history loaded so far (up to ${REVEAL_LIMIT.toLocaleString()} commits).`
-            : log.isPending
-              ? "Searching…"
-              : `${loaded}${log.hasNextPage ? "+" : ""} commit${loaded === 1 ? "" : "s"} match “${debounced}”. Lines are hidden because matches are not connected history.`}
-        </p>
-      )}
-      <div
-        ref={container}
-        role="tree"
-        aria-label={zoom === "map" && !searching ? "Branch map" : "Thread"}
-        aria-description="Up and down move along the thread; Enter or right unfolds a node; Escape or left folds it; c writes the next commit."
-        tabIndex={0}
-        aria-activedescendant={focusIndex >= 0 ? domId(rows[focusIndex] as ThreadRowModel) : undefined}
-        onKeyDown={onKeyDown}
-        className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden outline-none"
-      >
-        <div style={{ height: totalHeight + (log.hasNextPage ? rowHeight : 0), position: "relative" }}>
-          {rows.slice(start, end).map((row, offset) => {
-            const index: number = start + offset;
-            const top: number = rowTop(index, rowHeight, unfolding);
-            if (row.kind === "now") {
-              return (
-                <NowRow
-                  key={row.id}
-                  id={domId(row)}
-                  top={top}
-                  height={rowHeight}
-                  lane={headLane}
-                  graphWidth={graphColWidth}
-                  contentLeft={contentLeft}
-                  linked={headIndex > 0 && !searching}
-                  focused={focus === row.id}
-                  unfolded={unfolded === row.id}
-                  composer={composer}
-                  counts={counts}
-                  dirty={dirty}
-                  summaryInput={summaryInput}
-                  onToggle={() => toggleUnfold(row.id)}
-                  onFocusRow={() => setFocus(row.id)}
-                  onGoTo={goTo}
-                />
-              );
-            }
-            return (
-              <CommitRow
-                key={row.id}
-                id={domId(row)}
-                top={top}
-                height={rowHeight}
-                row={row}
-                graphWidth={graphWidth}
-                graphColWidth={graphColWidth}
-                contentLeft={contentLeft}
-                head={row.commit.oid === headOid}
-                headState={head}
-                refs={refMap.get(row.commit.oid)}
-                map={zoom === "map" && !searching}
-                uncommitted={
-                  !searching && headIndex > 0 && index > 0 && index <= headIndex
-                    ? index === headIndex
-                      ? uncommittedTop
-                      : uncommittedFull
-                    : undefined
-                }
-                focused={focus === row.id}
-                unfolded={unfolded === row.id}
-                onToggle={toggleUnfold}
-              />
-            );
-          })}
+  /** Keys that nothing in the page has taken. */
+  const onPageKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+    if (event.key === "Escape") close();
+    else if (event.key === "c" && !isTextInput(event.target)) startWriting();
+    else return;
+    event.preventDefault();
+  };
 
-          {unfoldedRow !== undefined && unfolding !== null && (
-            <div
-              // A new node gets a fresh fold: its own state, and the unfold animation.
-              key={unfoldedRow.id}
-              role="group"
-              aria-label={unfoldedRow.kind === "now" ? "Uncommitted changes" : `Commit ${unfoldedRow.commit.oid.slice(0, 7)} unfolded`}
-              style={{ position: "absolute", top: (unfolding.after + 1) * rowHeight, height: unfolding.height, left: 0, right: 0 }}
-              className="rg-fold-anim bg-surface"
-            >
-              {/* Keep the graph rail on the canvas surface so vertical lanes continue past the fold without border cuts. */}
-              {!searching && (
-                <span aria-hidden className="pointer-events-none absolute top-0 bottom-0 left-0 bg-canvas" style={{ width: graphColWidth }} />
-              )}
-              <span aria-hidden className="pointer-events-none absolute top-0 right-0 h-px bg-divider" style={{ left: searching ? 0 : graphColWidth }} />
-              <span aria-hidden className="pointer-events-none absolute bottom-0 right-0 h-px bg-divider" style={{ left: searching ? 0 : graphColWidth }} />
-              {/* The thread keeps running past the fold: every lane that passes this point, in its colour. */}
-              <FoldLanes
-                row={unfoldedRow}
-                width={graphColWidth}
-                headLane={headLane}
-                linked={headIndex > 0 && !searching}
-                uncommitted={unfoldedRow.kind !== "now" && headIndex > 0 && !searching && unfoldedIndex < headIndex}
-              />
-              {unfoldedRow.kind === "now" ? (
-                <ReviewStream
-                  repositoryId={repositoryId}
+  const onRowClick = useCallback(
+    (node: NodeId): void => {
+      byKeyboard.current = false;
+      setPassing(false);
+      toggleUnfold(node);
+    },
+    [toggleUnfold],
+  );
+
+  const [menu, setMenu] = useState<ContextMenuAt | null>(null);
+  const onContextMenu = (event: MouseEvent<HTMLDivElement>): void => {
+    // The menu key asks for the row that has the keyboard.
+    const keyboard: boolean = event.target === container.current;
+    const element: HTMLElement | null = keyboard
+      ? document.getElementById(domId(focus ?? ""))
+      : (event.target as Element).closest<HTMLElement>("[data-row]");
+    const row: ThreadRowModel | undefined = rows[indexById.get(element?.dataset.row ?? "") ?? -1];
+    if (element === null || row?.kind !== "commit") return;
+    event.preventDefault();
+    setFocus(row.id);
+    const rect: DOMRect = element.getBoundingClientRect();
+    setMenu({
+      label: `Commit ${row.commit.oid.slice(0, 7)}`,
+      at: keyboard ? { x: rect.left + contentLeft, y: rect.bottom } : { x: event.clientX, y: event.clientY },
+      items: [
+        { id: "open", label: unfolded === row.id ? "Close" : "Open", run: () => onRowClick(row.id) },
+        { id: "copy", label: "Copy commit id", hint: row.commit.oid.slice(0, 7), run: () => void navigator.clipboard?.writeText(row.commit.oid) },
+        ...commitItems(row.commit, head, headOid).map((item, index) => (index === 0 ? { ...item, group: true as const } : item)),
+        ...(model.refs.get(row.commit.oid) ?? [])
+          .filter((entry) => entry.kind !== "tag" && !isCurrent(entry, head))
+          .slice(0, 6)
+          .map((entry, index) => ({ id: entry.fullName, label: `Switch to ${entry.shortName}`, ...(index === 0 ? { group: true as const } : {}), run: () => askGit({ kind: "switch", name: entry.shortName }) })),
+      ],
+    });
+  };
+
+  const domIds: string | undefined = focusIndex >= start && focusIndex < end ? domId((rows[focusIndex] as ThreadRowModel).id) : undefined;
+  const firstHeight: number = searching ? 0 : rowHeight + lead;
+  const graphAt = (index: number): GraphRow | undefined => {
+    const row: ThreadRowModel | undefined = rows[index];
+    return row?.kind === "commit" ? row.graph : undefined;
+  };
+  /** Where the page begins that lies over the rows. */
+  const pageLeft: number = searching ? FOUND_WIDTH : contentLeft;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <OperationBanner repositoryId={repositoryId} status={status} />
+      <div ref={stage} className="relative min-h-0 flex-1">
+        <div className="absolute inset-0 flex flex-col" style={{ width: searching && open !== undefined ? FOUND_WIDTH : undefined }}>
+          {searching && (
+            <p role="status" className="shrink-0 pt-3 pr-5 pb-1 text-fg-muted" style={{ paddingLeft: contentLeft }}>
+              {log.isPending ? "Searching…" : log.isError ? "" : describeMatches(loaded, log.hasNextPage)}
+            </p>
+          )}
+          <div
+            ref={container}
+            id={THREAD_ID}
+            {...KEYBOARD_HOME}
+            role="tree"
+            aria-label={map ? "Map" : "History"}
+            aria-description="Up and down move along the history. Enter opens and Escape closes. c writes the next commit."
+            tabIndex={0}
+            aria-activedescendant={domIds}
+            onKeyDown={onKeyDown}
+            onContextMenu={onContextMenu}
+            className={`group/tree relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [scrollbar-gutter:stable] ${open !== undefined && !searching ? "rg-rail" : ""}`}
+          >
+            <div className="relative" style={{ height: totalHeight }}>
+              {start === 0 && rows[0]?.kind === "now" && (
+                <NowRow
+                  id={domId(LOOSE_END)}
+                  count={rows.length}
+                  height={firstHeight}
+                  laneWidth={laneWidth}
+                  contentLeft={contentLeft}
+                  linked={linked}
+                  focused={focus === LOOSE_END}
+                  unfolded={unfolded === LOOSE_END}
+                  covered={open !== undefined}
                   status={status}
                   composer={composer}
-                  height={unfolding.height}
-                  inset={contentLeft}
-                  headLaneX={laneCenterX(headLane, LANE)}
-                  linked={headIndex > 0 && !searching}
-                />
-              ) : unfoldedRow.id.startsWith("m:") ? (
-                <MapFold
-                  repositoryId={repositoryId}
-                  oid={unfoldedRow.commit.oid}
-                  refs={refMap.get(unfoldedRow.commit.oid) ?? []}
-                  currentBranch={currentBranch}
-                  dirty={dirty}
-                  height={unfolding.height}
-                  inset={contentLeft}
-                />
-              ) : (
-                <CommitFold
-                  repositoryId={repositoryId}
-                  oid={oidOf(unfoldedRow.id) as string}
-                  refs={refMap.get(unfoldedRow.commit.oid) ?? []}
-                  head={head}
-                  currentBranch={currentBranch}
-                  height={unfolding.height}
-                  inset={contentLeft}
+                  summaryInput={summaryInput}
+                  onToggle={() => onRowClick(LOOSE_END)}
+                  onFocusRow={() => setFocus(LOOSE_END)}
+                  onNext={() => {
+                    onRowClick(LOOSE_END);
+                    setWriteNext("description");
+                  }}
                   onGoTo={goTo}
-                  onHeightChange={onCommitFoldHeight}
                 />
               )}
+              {/* Below the first row, and never over it: what lands comes out from under it. */}
+              <div className="absolute right-0 bottom-0 left-0 overflow-clip" style={{ top: firstHeight }}>
+                <div ref={commits} className="absolute top-0 right-0 left-0">
+                  {rows.slice(start, end).map((row, offset) => {
+                    const index: number = start + offset;
+                    if (row.kind === "now") return null;
+                    return (
+                      <CommitRow
+                        key={row.id}
+                        id={domId(row.id)}
+                        node={row.id}
+                        top={rowTop(index, rowHeight, lead) - firstHeight}
+                        height={rowHeight}
+                        position={index + 1}
+                        count={rows.length}
+                        commit={row.commit}
+                        graph={row.graph}
+                        above={graphAt(index - 1)}
+                        below={graphAt(index + 1)}
+                        hidden={row.hidden}
+                        laneWidth={laneWidth}
+                        contentLeft={contentLeft}
+                        head={index === headIndex}
+                        headState={head}
+                        refs={model.refs.get(row.commit.oid)}
+                        map={map}
+                        next={!linked || index > headIndex ? undefined : index === headIndex ? "top" : "full"}
+                        narrow={searching && open !== undefined}
+                        covered={open !== undefined && !searching}
+                        focused={focus === row.id}
+                        unfolded={unfolded === row.id}
+                        onToggle={onRowClick}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          )}
-
-          {log.hasNextPage && (
-            <div
-              role="status"
-              style={{ position: "absolute", top: totalHeight, height: rowHeight, left: contentLeft }}
-              className="flex items-center text-xs text-fg-muted"
-            >
-              {log.isFetchingNextPage ? "Reading further back…" : "More history below"}
+            <div inert={open !== undefined && !searching} className="pr-5 pb-6" style={{ paddingLeft: contentLeft }}>
+              <End
+                state={log.isPending ? "reading" : log.isError && loaded === 0 ? "failed" : isFetchNextPageError ? "stuck" : loaded === 0 ? (searching ? "no match" : "empty") : log.hasNextPage ? "more" : "all"}
+                error={log.error}
+                shallow={!searching && log.data?.pages.at(-1)?.shallow === true}
+                onRetry={() => void (isFetchNextPageError ? fetchNextPage() : log.refetch())}
+                onClear={() => setSearch("")}
+              />
             </div>
-          )}
-        </div>
-      </div>
-
-      {scrolledDown && (
-        <button
-          type="button"
-          onClick={scrollToTop}
-          aria-label="Back to loose end"
-          title="Scroll back to the top (Loose end)"
-          className="rg-notice-anim absolute right-5 bottom-4 z-20 flex size-8 items-center justify-center rounded-full border border-border/80 bg-elevated text-fg shadow-raised transition-[border-color,color,transform] duration-150 hover:border-accent hover:text-accent active:scale-95"
-        >
-          <ArrowUp aria-hidden className="size-3.5" />
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** Lanes that continue through an unfolded region (SVG paths matching GraphCell geometry). */
-function FoldLanes({
-  row,
-  width,
-  headLane,
-  linked,
-  uncommitted,
-}: {
-  row: ThreadRowModel;
-  width: number;
-  headLane: number;
-  linked: boolean;
-  uncommitted: boolean;
-}) {
-  if (width <= 0) return null;
-  const x = (lane: number): number => laneCenterX(lane, LANE);
-  if (row.kind === "now") {
-    // Without a HEAD commit below (a new repository) there is nothing to link to.
-    if (!linked || headLane >= MAX_DRAWN_LANES) return null;
-    const cx: number = x(headLane);
-    return (
-      <svg data-fold-lanes aria-hidden width={width} height="100%" className="pointer-events-none absolute top-0 bottom-0 left-0 z-10">
-        <line
-          x1={cx}
-          y1={0}
-          x2={cx}
-          y2="100%"
-          stroke="var(--rg-accent)"
-          strokeWidth={1.5}
-          strokeDasharray="3 3"
-          strokeLinecap="butt"
-        />
-      </svg>
-    );
-  }
-  const outgoing = (row.graph?.outgoing ?? []).filter(
-    (line, index, all) => line.lane < MAX_DRAWN_LANES && all.findIndex((other) => other.lane === line.lane) === index,
-  );
-  const outgoingLanes = new Set(outgoing.map((line) => line.lane));
-  const passing = (row.graph?.passing ?? []).filter(
-    (line, index, all) =>
-      line.lane < MAX_DRAWN_LANES &&
-      !outgoingLanes.has(line.lane) &&
-      all.findIndex((other) => other.lane === line.lane) === index,
-  );
-  if (passing.length === 0 && outgoing.length === 0 && !uncommitted) return null;
-  return (
-    <svg data-fold-lanes aria-hidden width={width} height="100%" className="pointer-events-none absolute top-0 bottom-0 left-0 z-10">
-      {uncommitted && headLane < MAX_DRAWN_LANES && (
-        <line
-          x1={x(headLane)}
-          y1={0}
-          x2={x(headLane)}
-          y2="100%"
-          stroke="var(--rg-accent)"
-          strokeWidth={1.5}
-          strokeDasharray="3 3"
-          strokeLinecap="butt"
-        />
-      )}
-      {passing.map((line) => (
-        <line
-          key={`p${line.lane}`}
-          x1={x(line.lane)}
-          y1={0}
-          x2={x(line.lane)}
-          y2="100%"
-          stroke={`var(--rg-lane-${line.color})`}
-          strokeWidth={1.4}
-          strokeOpacity={0.48}
-          strokeLinecap="butt"
-        />
-      ))}
-      {outgoing.map((line) => (
-        <line
-          key={`o${line.lane}`}
-          x1={x(line.lane)}
-          y1={0}
-          x2={x(line.lane)}
-          y2="100%"
-          stroke={`var(--rg-lane-${line.color})`}
-          strokeWidth={1.75}
-          strokeOpacity={0.95}
-          strokeLinecap="butt"
-        />
-      ))}
-    </svg>
-  );
-}
-
-function domId(row: ThreadRowModel): string {
-  return `node-${row.id.replace(/[^a-z0-9]/gi, "-")}`;
-}
-
-interface NowRowProps {
-  id: string;
-  top: number;
-  height: number;
-  lane: number;
-  graphWidth: number;
-  contentLeft: number;
-  linked: boolean;
-  focused: boolean;
-  unfolded: boolean;
-  composer: CommitComposer;
-  counts: ReturnType<typeof countChanges>;
-  dirty: boolean;
-  summaryInput: React.RefObject<HTMLInputElement | null>;
-  onToggle: () => void;
-  onFocusRow: () => void;
-  onGoTo: (oid: string) => void;
-}
-
-/** The loose end: the working tree as the open node, and the next commit's summary in its own row. */
-function NowRow({ id, top, height, lane, graphWidth, contentLeft, linked, focused, unfolded, composer, counts, dirty, summaryInput, onToggle, onFocusRow, onGoTo }: NowRowProps) {
-  const cx: number = laneCenterX(lane, LANE);
-  const parts: string[] = [];
-  if (counts.conflicted > 0) parts.push(`${counts.conflicted} conflicted`);
-  parts.push(`${counts.staged} staged`, `${counts.unstaged} unstaged`, `${counts.untracked} untracked`);
-  const summaryText: string = dirty ? parts.join(" · ") : "working tree clean";
-  return (
-    <div
-      id={id}
-      role="treeitem"
-      aria-level={1}
-      aria-expanded={unfolded}
-      aria-selected={focused}
-      aria-label={`Uncommitted changes: ${summaryText}`}
-      style={{ position: "absolute", top, height, left: 0, right: 0, contain: "layout style", paddingLeft: graphWidth === 0 ? contentLeft : undefined }}
-      onClick={(event) => {
-        if (!(event.target instanceof HTMLInputElement) && !(event.target instanceof HTMLButtonElement)) onToggle();
-      }}
-      className={`flex cursor-default items-center gap-3 pr-3 sm:pr-5 transition-colors duration-100 ${
-        focused ? "bg-selection relative before:absolute before:left-0 before:top-1 before:bottom-1 before:w-[2px] before:bg-accent before:rounded-r" : "hover:bg-hover"
-      }`}
-    >
-      {graphWidth > 0 && (
-        <svg aria-hidden width={graphWidth} height={height} className="shrink-0 overflow-visible" style={{ display: "block" }}>
-          {linked && (
-            <line x1={cx} y1={height / 2 + 5.6} x2={cx} y2={height} stroke="var(--rg-accent)" strokeWidth={1.5} strokeDasharray="3 3" strokeLinecap="butt" />
-          )}
-          <OpenNode cx={cx} cy={height / 2} r={5.6} stroke="var(--rg-clay)" width={1.65} />
-        </svg>
-      )}
-      <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-        <button
-          type="button"
-          aria-expanded={unfolded}
-          aria-label={unfolded ? "Hide uncommitted changes" : "Show uncommitted changes"}
-          title={unfolded ? "Hide changes" : "Show changes"}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggle();
-          }}
-          className="-m-1 inline-flex shrink-0 items-center justify-center rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
-        >
-          <ChevronRight
-            aria-hidden
-            className={`size-3.5 transition-transform duration-150 ${unfolded ? "rotate-90 text-accent" : ""}`}
-          />
-        </button>
-        <label className="min-w-0 flex-1">
-          <span className="sr-only">Summary of the next commit</span>
-          <input
-            ref={summaryInput}
-            value={composer.draft.summary}
-            onFocus={onFocusRow}
-            onChange={(event) => composer.update({ summary: event.target.value })}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                event.preventDefault();
-                composer.submit();
-              } else if (event.key === "Escape") {
-                // Leave the field for the thread; a second Escape folds.
-                event.preventDefault();
-                event.currentTarget.closest<HTMLElement>('[role="tree"]')?.focus();
-              }
-            }}
-            placeholder={dirty ? "Write the next commit…" : "Nothing to commit"}
-            className="h-7 w-full bg-transparent font-sans text-xs sm:text-sm font-medium text-fg outline-none placeholder:text-fg-muted"
-          />
-        </label>
-        {dirty ? (
-          <div className="hidden sm:flex items-center gap-1.5 font-mono text-2xs">
-            {counts.conflicted > 0 && (
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (!unfolded) onToggle();
-                }}
-                title="Open uncommitted changes to resolve conflicts"
-                className="rounded bg-danger/15 border border-danger/25 px-1.5 py-0.5 font-semibold text-danger transition-colors hover:bg-danger/25"
-              >
-                {counts.conflicted} conflicted
-              </button>
-            )}
-            {counts.staged > 0 && (
-              <span className="rounded bg-accent/15 border border-accent/25 px-1.5 py-0.5 font-semibold text-accent">
-                {counts.staged} staged
-              </span>
-            )}
-            {counts.unstaged > 0 && (
-              <span className="rounded bg-elevated border border-border-control/40 px-1.5 py-0.5 font-semibold text-fg-secondary">
-                {counts.unstaged} unstaged
-              </span>
-            )}
-            {counts.untracked > 0 && (
-              <span className="rounded bg-elevated border border-border px-1.5 py-0.5 text-fg-muted">
-                {counts.untracked} untracked
-              </span>
-            )}
-            <span className="sr-only">{summaryText}</span>
           </div>
-        ) : (
-          <span className="shrink-0 font-sans text-xs text-fg-muted">{summaryText}</span>
+        </div>
+
+        {open !== undefined && (
+          <OpenPage label={open.kind === "now" ? "Uncommitted changes" : `Commit ${open.commit.oid.slice(0, 7)}`} left={pageLeft} onClose={close} onKeyDown={onPageKeyDown}>
+            {open.kind === "now" ? (
+              <ReviewStream repositoryId={repositoryId} status={status} composer={composer} fields={message} focusOnOpen={byKeyboard.current} onGoTo={goTo} />
+            ) : (
+              <CommitPage
+                // Another commit is another page: it starts at its top.
+                key={open.id}
+                repositoryId={repositoryId}
+                commit={open.commit}
+                refs={map ? NO_REFS : (model.refs.get(open.commit.oid) ?? NO_REFS)}
+                head={head}
+                headOid={headOid}
+                color={open.graph?.color ?? 0}
+                passing={passing}
+                onGoTo={goTo}
+              >
+                {map && <BranchesHere repositoryId={repositoryId} refs={model.refs.get(open.commit.oid) ?? NO_REFS} head={head} color={open.graph?.color ?? 0} />}
+              </CommitPage>
+            )}
+          </OpenPage>
         )}
-        {composer.done !== null && (
+
+        {scrolledDown && open === undefined && (
           <button
             type="button"
-            role="status"
-            onClick={(event) => {
-              event.stopPropagation();
-              onGoTo(composer.done!.oid);
-            }}
-            title="Jump to this commit"
-            className="rg-notice-anim shrink-0 rounded border border-success/30 bg-success/10 px-1.5 py-0.5 font-mono text-2xs font-medium text-success transition-colors hover:bg-success/20"
+            onClick={scrollToTop}
+            aria-label="Back to top"
+            title="Back to top"
+            className="rg-key rg-notice-anim absolute right-6 bottom-4 z-20 flex h-7.5 w-8.5 items-center justify-center rounded-lg"
           >
-            committed {composer.done.oid.slice(0, 7)}
+            <ArrowUp aria-hidden strokeWidth={2} className="size-4" />
           </button>
         )}
-        <button
-          type="button"
-          disabled={!composer.canCommit}
-          title={composer.reason ?? "Commit (Ctrl+Enter)"}
-          onClick={composer.submit}
-          className="h-6.5 shrink-0 rounded-md border border-accent/70 bg-accent/15 px-3 font-sans text-xs font-semibold text-accent transition-all duration-100 hover:bg-accent/25 active:scale-95 disabled:border-border disabled:bg-transparent disabled:text-fg-muted shadow-2xs"
-        >
-          {composer.draft.amend ? "Amend" : "Commit"}
-        </button>
       </div>
+      {composer.stageAllAsked !== null && (
+        <ConfirmDialog
+          title={`Stage ${composer.stageAllAsked === 1 ? "the changed file" : `all ${composer.stageAllAsked.toLocaleString("en")} files`} and commit?`}
+          confirmLabel="Stage all and commit"
+          busy={composer.busy}
+          onCancel={() => composer.answerStageAll(false)}
+          onConfirm={() => composer.answerStageAll(true)}
+        >
+          <p>Nothing is staged yet, and a commit takes only what is staged.</p>
+        </ConfirmDialog>
+      )}
+      {menu !== null && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
-interface CommitRowProps {
-  id: string;
-  top: number;
-  height: number;
-  row: Extract<ThreadRowModel, { kind: "commit" }>;
-  graphWidth: number;
-  graphColWidth: number;
-  contentLeft: number;
-  head: boolean;
-  headState: HeadState | undefined;
-  refs: RefEntry[] | undefined;
-  map: boolean;
-  uncommitted: { lane: number; span: "full" | "top" } | undefined;
-  focused: boolean;
-  unfolded: boolean;
-  onToggle: (id: NodeId) => void;
+/** Into the page that is open: to its files or, when it has none, to what scrolls. */
+function enterPage(stage: HTMLElement | null): void {
+  const page: HTMLElement | null = stage?.querySelector("section") ?? null;
+  (page?.querySelector<HTMLElement>('[role="listbox"], [role="tree"]') ?? scrollerIn(page))?.focus({ preventScroll: true });
 }
 
-const CommitRow = memo(function CommitRow({ id, top, height, row, graphWidth, graphColWidth, contentLeft, head, headState, refs, map, uncommitted, focused, unfolded, onToggle }: CommitRowProps) {
-  const { commit } = row;
-  const detachedHere: boolean = headState?.kind === "detached" && headState.oid === commit.oid;
-  const hasRefs: boolean = detachedHere || (refs !== undefined && refs.length > 0);
-  const merge: boolean = commit.parents.length > 1;
-  const label: string = [
-    commit.summary,
-    `by ${commit.authorName}`,
-    formatRelative(commit.authorTime),
-    commit.oid.slice(0, 7),
-    merge ? "merge commit" : "",
-    head ? "HEAD" : "",
-    (refs ?? []).map((ref) => `${ref.kind === "local" ? "branch" : ref.kind === "remote" ? "remote branch" : "tag"} ${ref.shortName}`).join(", "),
-  ]
-    .filter((part) => part !== "")
-    .join(", ");
-  return (
-    <div
-      id={id}
-      role="treeitem"
-      aria-level={1}
-      aria-expanded={unfolded}
-      aria-selected={focused}
-      aria-label={label}
-      onClick={() => onToggle(row.id)}
-      style={{ position: "absolute", top, height, left: 0, right: 0, contain: "layout style", paddingLeft: graphColWidth === 0 ? contentLeft : undefined }}
-      className={`flex cursor-default items-center gap-3 pr-3 sm:pr-5 transition-colors duration-100 ${
-        focused ? "bg-selection relative before:absolute before:left-0 before:top-1 before:bottom-1 before:w-[2px] before:bg-accent before:rounded-r" : "hover:bg-hover"
-      }`}
-    >
-      {graphColWidth > 0 && (
-        <span className="shrink-0" style={{ width: graphColWidth }}>
-          {row.graph !== undefined && (
-            <GraphCell row={row.graph} width={graphWidth} height={height} laneWidth={LANE} head={head} selected={focused} uncommitted={uncommitted} />
-          )}
-        </span>
-      )}
-      <span className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-        <ChevronRight
-          aria-hidden
-          className={`size-3.5 shrink-0 transition-transform duration-150 ${
-            unfolded ? "rotate-90 text-accent" : "text-fg-muted"
-          }`}
-        />
-        {hasRefs && <RefBadges refs={refs ?? []} head={headState} detachedHead={detachedHere} max={map ? 4 : 2} />}
-        <span className={`truncate text-xs sm:text-sm font-sans font-medium ${map && !hasRefs ? "text-fg-muted" : merge ? "text-fg-secondary" : "text-fg"}`}>{commit.summary}</span>
-        {map && row.hidden > 0 && <span className="shrink-0 font-mono text-2xs text-fg-muted">· {row.hidden} commit{row.hidden === 1 ? "" : "s"} below folded</span>}
-      </span>
-      {!map && (
-        <span className="hidden md:inline-block w-28 lg:w-36 xl:w-44 shrink-0 truncate text-xs text-fg-muted font-sans" title={commit.authorEmail}>
-          {commit.authorName}
-        </span>
-      )}
-      <time dateTime={new Date(commit.authorTime * 1000).toISOString()} title={formatAbsolute(commit.authorTime)} className="w-[12ch] shrink-0 truncate whitespace-nowrap text-right font-mono text-2xs sm:text-xs text-fg-muted tabular-nums">
-        {formatRelative(commit.authorTime)}
-      </time>
-      <span className={`w-[8ch] shrink-0 font-mono text-2xs sm:text-xs text-right ${focused ? "text-accent font-semibold" : "text-fg-muted"}`}>{commit.oid.slice(0, 7)}</span>
-    </div>
-  );
-});
+/** "12 commits found" */
+function describeMatches(count: number, more: boolean): string {
+  if (count === 0) return "";
+  return `${count.toLocaleString("en")}${more ? " or more" : ""} ${count === 1 && !more ? "commit" : "commits"} found`;
+}
+
+function domId(node: NodeId): string {
+  return `node-${node.replace(/[^a-z0-9]/gi, "-")}`;
+}
+
+interface EndProps {
+  state: "reading" | "failed" | "stuck" | "no match" | "empty" | "more" | "all";
+  error: Parameters<typeof ErrorNotice>[0]["error"] | null;
+  shallow: boolean;
+  onRetry: () => void;
+  onClear: () => void;
+}
+
+/** What comes after the last row. */
+function End({ state, error, shallow, onRetry, onClear }: EndProps) {
+  switch (state) {
+    case "reading":
+      return <p className="rg-late py-2 text-fg-muted">Reading the history…</p>;
+    case "failed":
+      return error === null ? null : <ErrorNotice title="Could not read the history" error={error} actions={<Button onClick={onRetry}>Try again</Button>} />;
+    case "stuck":
+      return error === null ? null : <ErrorNotice title="Could not read further back" error={error} actions={<Button onClick={onRetry}>Try again</Button>} />;
+    case "no match":
+      return (
+        <div className="py-4">
+          <p className="rg-title">No commit matches</p>
+          <p className="mt-1 max-w-[64ch] text-fg-secondary">
+            Every word has to be in the commit message. You can also type a commit id, or narrow the search with author:ada, branch:main, since:2026-01-31 or until:2026-02-28.
+          </p>
+          <Button className="mt-4" onClick={onClear}>
+            Clear search
+          </Button>
+        </div>
+      );
+    case "empty":
+      return <p className="py-2 text-fg-muted">No commits yet. The first one starts the history.</p>;
+    case "more":
+      return <p className="rg-late py-2 text-fg-muted">Reading further back…</p>;
+    case "all":
+      return shallow ? <p className="py-2 text-fg-muted">The history goes further back, but this copy was made without the older commits.</p> : null;
+  }
+}

@@ -12,14 +12,14 @@ afterEach(cleanup);
 
 describe("Splitter", () => {
   it("exposes the window-splitter semantics", () => {
-    render(<Splitter panel="activity" label="Resize activity panel" grows="up" />);
+    render(<Splitter panel="activity" label="Resize activity panel" />);
     const separator: HTMLElement = screen.getByRole("separator", { name: "Resize activity panel" });
     expect(separator.getAttribute("aria-valuenow")).toBe(String(PANEL_LIMITS.activity.initial));
     expect(separator.getAttribute("aria-orientation")).toBe("horizontal");
   });
 
-  it("resizes with arrow keys in the panel's growth direction and jumps with Home/End", () => {
-    render(<Splitter panel="activity" label="Resize activity panel" grows="up" />);
+  it("makes the panel higher and lower with the arrow keys and jumps with Home and End", () => {
+    render(<Splitter panel="activity" label="Resize activity panel" />);
     const separator: HTMLElement = screen.getByRole("separator");
     fireEvent.keyDown(separator, { key: "ArrowUp" });
     expect(usePreferences.getState().sizes.activity).toBe(PANEL_LIMITS.activity.initial + 16);
@@ -33,7 +33,7 @@ describe("Splitter", () => {
 
   it("resets on double-click", () => {
     usePreferences.getState().setSize("activity", 400);
-    render(<Splitter panel="activity" label="Resize activity panel" grows="up" />);
+    render(<Splitter panel="activity" label="Resize activity panel" />);
     fireEvent.doubleClick(screen.getByRole("separator"));
     expect(usePreferences.getState().sizes.activity).toBe(PANEL_LIMITS.activity.initial);
   });

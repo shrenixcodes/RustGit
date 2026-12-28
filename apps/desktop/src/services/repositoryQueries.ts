@@ -101,9 +101,9 @@ export function describeStashRequest(request: StashRequest): string {
     case "create":
       return request.includeUntracked ? "Stash changes and untracked files" : "Stash changes";
     case "apply":
-      return `${request.pop ? "Pop" : "Apply"} ${request.label}`;
+      return `${request.pop ? "Restore" : "Apply"} ${request.label}`;
     case "drop":
-      return `Drop ${request.label}`;
+      return `Delete ${request.label}`;
   }
 }
 

@@ -22,7 +22,7 @@ GitHub API.
 | Lucide                            | ISC                          | In use (`lucide-react`)                                  |
 | React Virtuoso (`packages/react-virtuoso`) | MIT (the repository's `message-list` package is commercial) | Not adopted yet |
 | react-resizable-panels            | MIT                          | Not adopted; a small splitter is implemented instead     |
-| Inter, JetBrains Mono             | SIL OFL 1.1                  | In use, self-hosted with license files                   |
+| Geist, Geist Mono, Geist Pixel    | SIL OFL 1.1                  | In use, self-hosted with license files (since 2026-12; before that Inter and JetBrains Mono) |
 
 ## Git clients
 

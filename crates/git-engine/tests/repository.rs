@@ -129,6 +129,65 @@ fn init_with_starter_files_needs_an_identity_first() {
 }
 
 #[test]
+fn init_never_replaces_files_of_an_existing_folder() {
+    let dir: tempfile::TempDir = tempfile::tempdir().expect("tempdir");
+    let git: GitExecutor = isolated_git(dir.path(), IDENTITY);
+    let project = dir.path().join("grown");
+    std::fs::create_dir(&project).expect("folder");
+    let mine: [(&str, &str); 3] = [
+        ("README.md", "years of notes\n"),
+        (".gitignore", "secrets.env\n"),
+        ("LICENSE", "my own terms\n"),
+    ];
+    for (name, content) in mine {
+        std::fs::write(project.join(name), content).expect("write");
+    }
+    let options = rustgit_git_engine::InitOptions {
+        readme: true,
+        gitignore_template: Some("node".to_owned()),
+        license_template: Some("mit".to_owned()),
+        ..Default::default()
+    };
+    let refused = rustgit_git_engine::init_with_options(&git, &project, &options);
+    let Err(GitError::AlreadyExists(reason)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        reason.contains("README.md and .gitignore and LICENSE"),
+        "{reason}"
+    );
+    for (name, content) in mine {
+        let kept: String = std::fs::read_to_string(project.join(name)).expect("read");
+        assert_eq!(kept, content);
+    }
+    assert!(!project.join(".git").exists(), "nothing was created");
+
+    // Without starter files the folder becomes a repository and keeps all.
+    init(&git, &project, "main").expect("plain init");
+    let status: StatusSnapshot = read_status(&git, &project).expect("status");
+    assert_eq!(status.files.len(), 3, "{:?}", status.files);
+}
+
+#[test]
+fn init_leaves_an_existing_repository_alone() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "first");
+    repo.write("b.txt", "b\n");
+    repo.git_ok(&["add", "b.txt"]);
+    let options = rustgit_git_engine::InitOptions {
+        readme: true,
+        ..Default::default()
+    };
+    let refused = rustgit_git_engine::init_with_options(&repo.git, &repo.root(), &options);
+    assert!(
+        matches!(refused, Err(GitError::AlreadyExists(_))),
+        "{refused:?}"
+    );
+    assert_eq!(repo.git_ok(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    assert!(!repo.root().join("README.md").exists());
+}
+
+#[test]
 fn discover_rejects_plain_directory_and_missing_path() {
     let dir: tempfile::TempDir = tempfile::tempdir().expect("tempdir");
     let git: GitExecutor = support::executor();
@@ -141,6 +200,35 @@ fn discover_rejects_plain_directory_and_missing_path() {
 
     let missing = discover(&git, &dir.path().join("missing"));
     assert!(matches!(missing, Err(GitError::InvalidPath(_))));
+}
+
+#[test]
+fn a_repository_without_files_is_named_as_such() {
+    let repo: TestRepo = TestRepo::new();
+    let bare = repo.dir.path().join("project.git");
+    repo.git_ok(&[
+        "init",
+        "--bare",
+        "--quiet",
+        bare.to_str().expect("utf8 path"),
+    ]);
+    let refused = |path: &std::path::Path| match discover(&repo.git, path) {
+        Err(GitError::InvalidRequest(text)) => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(&bare).contains("bare repository"));
+    assert!(refused(&repo.root().join(".git")).contains("belongs to Git itself"));
+}
+
+#[test]
+fn a_folder_that_is_gone_is_not_a_missing_git() {
+    let repo: TestRepo = TestRepo::new();
+    std::fs::rename(repo.root(), repo.dir.path().join("renamed")).expect("rename");
+    let status = read_status(&repo.git, &repo.root());
+    assert!(
+        matches!(&status, Err(GitError::InvalidPath(path)) if *path == repo.root()),
+        "{status:?}"
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@ notify = "8.2.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde.workspace = true
 thiserror.workspace = true
-tokio = { version = "1.54.1", features = ["sync"] }
+tokio = { version = "1.54.1", features = ["sync", "time"] }
 tracing.workspace = true
 serde_json.workspace = true
 ureq = "3"
@@ -24,7 +24,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { version = "1.54.1", features = ["sync", "macros", "rt", "time"] }
+tokio = { version = "1.54.1", features = ["sync", "macros", "rt", "test-util", "time"] }
 
 [lints]
 workspace = true

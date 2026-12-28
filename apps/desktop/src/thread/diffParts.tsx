@@ -1,155 +1,155 @@
-import { memo, type CSSProperties } from "react";
-import type { DiffLine, WorkingDiffSide } from "../services/types";
+import { memo, type ReactNode } from "react";
+import { Check } from "lucide-react";
+import type { ChangeKind, DiffHunk, DiffLine } from "../services/types";
+import { splitPath } from "../features/changes/changeLabels";
 import type { LineRef } from "../features/changes/diffModel";
+import type { Token } from "../features/changes/highlight";
 
-/** Height of every row in diff streams. */
-export const DIFF_ROW = 22;
+const SIGN: Record<DiffLine["kind"], string> = { context: "", add: "+", delete: "−" };
+const SPOKEN: Record<DiffLine["kind"], string> = { context: "Unchanged", add: "Added", delete: "Removed" };
 
-const SIGN: Record<DiffLine["kind"], string> = { context: " ", add: "+", delete: "−" };
-
-function lineTone(kind: DiffLine["kind"], selected: boolean): string {
-  if (kind === "add") return selected ? "bg-[var(--rg-diff-add-marker)]" : "bg-[var(--rg-diff-add-bg)]";
-  if (kind === "delete") return selected ? "bg-[var(--rg-diff-del-marker)]" : "bg-[var(--rg-diff-del-bg)]";
-  return "";
+/** The text between two places in a line, in the colours of its language. */
+export function pieces(text: string, tokens: readonly Token[], from: number, to: number): ReactNode[] {
+  const out: ReactNode[] = [];
+  let at: number = from;
+  for (const token of tokens) {
+    if (token.end <= from) continue;
+    if (token.start >= to) break;
+    const start: number = Math.max(token.start, from);
+    const end: number = Math.min(token.end, to);
+    if (start > at) out.push(text.slice(at, start));
+    out.push(
+      <span key={start} className={`rg-hl-${token.kind}`}>
+        {text.slice(start, end)}
+      </span>,
+    );
+    at = end;
+  }
+  if (at < to) out.push(text.slice(at, to));
+  return out;
 }
 
-/** Line text with the word-level change emphasised. */
-export function LineContent({ refLine }: { refLine: LineRef }) {
+interface DiffTextProps {
+  /** DOM id, for aria-activedescendant. */
+  id?: string | undefined;
+  refLine: LineRef;
+  tokens: readonly Token[];
+  /** Both line numbers in front of the text, or the one that belongs to this half of a split view. */
+  numbers: "both" | "old" | "new";
+  /** Whether the line is chosen; undefined where lines cannot be chosen. */
+  chosen?: boolean | undefined;
+  /** The keyboard is on this line. */
+  current?: boolean;
+}
+
+/** Which line numbers say something: a new file has no old lines, and nothing is left of a deleted one. */
+export const numbersOf = (hunk: DiffHunk): "both" | "old" | "new" => (hunk.oldLines === 0 ? "new" : hunk.newLines === 0 ? "old" : "both");
+
+/** A line of a diff, the same wherever one is shown. What happened to it can be read from the sign and from the tint. */
+export const DiffText = memo(function DiffText({ id, refLine, tokens, numbers, chosen, current = false }: DiffTextProps) {
   const { line, words } = refLine;
-  if (words === null) return <>{line.content}</>;
-  const mark: string = line.kind === "add" ? "bg-[var(--rg-diff-add-marker)]" : "bg-[var(--rg-diff-del-marker)]";
+  const text: string = line.content;
+  const spoken = chosen === undefined ? {} : { role: "treeitem", "aria-level": 3, "aria-selected": chosen, "aria-label": `${SPOKEN[line.kind]}: ${text}` };
   return (
-    <>
-      {line.content.slice(0, words.start)}
-      <span className={`rounded-xs ${mark}`}>{line.content.slice(words.start, words.end)}</span>
-      {line.content.slice(words.end)}
-    </>
-  );
-}
-
-export type HunkAction = "stage" | "unstage" | "discard";
-
-interface HunkHeaderProps {
-  style: CSSProperties;
-  indent: number;
-  header: string;
-  side: WorkingDiffSide | "commit";
-  active: boolean;
-  selectedCount: number;
-  disabled: boolean;
-  onAction?: (action: HunkAction) => void;
-}
-
-/** Hunk header fill: the canvas, tinted with the selection colour when active. */
-function hunkBackground(active: boolean): string {
-  return active ? "linear-gradient(var(--rg-selection), var(--rg-selection)), var(--rg-canvas)" : "var(--rg-canvas)";
-}
-
-export function HunkHeader({ style, indent, header, side, active, selectedCount, disabled, onAction }: HunkHeaderProps) {
-  const what: string = selectedCount > 0 ? `${selectedCount} line${selectedCount === 1 ? "" : "s"}` : "hunk";
-  return (
-    <div
-      className="flex items-center gap-2 border-y border-border/40 font-mono text-xs"
-      style={{ ...style, paddingLeft: indent, background: hunkBackground(active) }}
-    >
-      <span className="min-w-0 flex-1 truncate text-fg-muted font-medium">{header}</span>
-      {onAction !== undefined && side !== "commit" && (
-        // Opaque, so header text scrolled underneath does not show through the buttons.
-        <span className="sticky right-0 flex shrink-0 items-center gap-1.5 pr-3 pl-2 font-sans" style={{ background: hunkBackground(active) }}>
-          {side === "unstaged" ? (
-            <>
-              <HunkButton label={`Stage ${what}`} disabled={disabled} onClick={() => onAction("stage")} />
-              <HunkButton label={`Discard ${what}`} disabled={disabled} onClick={() => onAction("discard")} danger />
-            </>
-          ) : (
-            <HunkButton label={`Unstage ${what}`} disabled={disabled} onClick={() => onAction("unstage")} />
-          )}
+    <div id={id} data-kind={line.kind} data-line={chosen === undefined ? undefined : refLine.lineIndex} data-current={current || undefined} className="rg-line" {...spoken}>
+      {chosen === true && (
+        <span aria-hidden className="absolute inset-y-0 left-0 flex w-3.5 justify-center bg-tick pt-1 text-tick-contrast">
+          <Check strokeWidth={3.5} className="size-3" />
         </span>
       )}
-    </div>
-  );
-}
-
-function HunkButton({ label, disabled, onClick, danger = false }: { label: string; disabled: boolean; onClick: () => void; danger?: boolean }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={onClick}
-      className={`h-5 rounded px-2 font-mono text-2xs font-medium transition-all duration-100 disabled:opacity-40 active:scale-95 ${
-        danger
-          ? "border border-danger/30 text-danger hover:bg-danger/10 hover:border-danger"
-          : "border border-accent/40 bg-accent/10 text-accent hover:bg-accent/20 hover:border-accent"
-      }`}
-    >
-      {label}
-    </button>
-  );
-}
-
-interface UnifiedLineProps {
-  style: CSSProperties;
-  indent: number;
-  refLine: LineRef;
-  selected: boolean;
-  selectable: boolean;
-  wrap?: boolean;
-  onToggle?: (extend: boolean) => void;
-}
-
-export const UnifiedLine = memo(function UnifiedLine({ style, indent, refLine, selected, selectable, wrap = false, onToggle }: UnifiedLineProps) {
-  const { line } = refLine;
-  return (
-    <div
-      style={{ ...style, paddingLeft: indent }}
-      onClick={(event) => selectable && onToggle?.(event.shiftKey)}
-      aria-selected={selectable ? selected : undefined}
-      className={`flex whitespace-pre ${lineTone(line.kind, selected)} ${selectable ? "cursor-pointer" : ""}`}
-    >
-      <span aria-hidden className={`w-1 shrink-0 ${selected ? "bg-accent" : ""}`} />
-      <span className="w-10 shrink-0 pr-2 text-right text-fg-muted select-none">{line.oldLine ?? ""}</span>
-      <span className="w-10 shrink-0 pr-2 text-right text-fg-muted select-none">{line.newLine ?? ""}</span>
-      <span
-        className={`w-4 shrink-0 select-none ${line.kind === "add" ? "text-success" : line.kind === "delete" ? "text-danger" : "text-fg-muted"}`}
-      >
-        {SIGN[line.kind]}
-      </span>
-      <span data-selectable className={`pr-6 text-fg ${wrap ? "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]" : ""}`}>
-        <LineContent refLine={refLine} />
-        {line.noNewlineAtEnd && <span className="ml-2 text-fg-muted">no newline at end</span>}
+      {numbers !== "new" && <span className="rg-line-number">{line.oldLine}</span>}
+      {numbers !== "old" && <span className="rg-line-number">{line.newLine}</span>}
+      <span className="rg-line-sign">{SIGN[line.kind]}</span>
+      <span data-selectable className="rg-line-text">
+        {words === null || words.start === words.end ? (
+          pieces(text, tokens, 0, text.length)
+        ) : (
+          <>
+            {pieces(text, tokens, 0, words.start)}
+            <span className="rg-line-word">{pieces(text, tokens, words.start, words.end)}</span>
+            {pieces(text, tokens, words.end, text.length)}
+          </>
+        )}
+        {line.noNewlineAtEnd && <span className="ml-3 font-sans text-xs text-fg-muted select-none">no line break at the end</span>}
       </span>
     </div>
   );
 });
 
-interface SplitHalfProps {
-  refLine: LineRef | null;
-  selected: boolean;
-  selectable: boolean;
-  onToggle?: (extend: boolean) => void;
-  side: "old" | "new";
-  wrap?: boolean;
+/** Where a hunk is: the lines as they are now, or as they were when nothing is left of them. */
+export function hunkPlace(hunk: DiffHunk): string {
+  const [start, count] = hunk.newLines > 0 ? [hunk.newStart, hunk.newLines] : [hunk.oldStart, hunk.oldLines];
+  return count > 1 ? `Lines ${start}–${start + count - 1}` : `Line ${start}`;
 }
 
-export function SplitHalf({ refLine, selected, selectable, onToggle, side, wrap = false }: SplitHalfProps) {
-  if (refLine === null) {
-    return <div className={`w-1/2 min-w-0 ${side === "old" ? "border-r border-divider" : ""}`} />;
-  }
-  const { line } = refLine;
-  const number: number | null = side === "old" ? line.oldLine : line.newLine;
+/** The function or section Git names after the numbers of a hunk; often empty. */
+export function hunkContext(hunk: DiffHunk): string {
+  return hunk.header.replace(/^@@[^@]*@@ ?/, "").trim();
+}
+
+export function HunkTitle({ hunk }: { hunk: DiffHunk }) {
+  const context: string = hunkContext(hunk);
   return (
-    <div
-      onClick={(event) => selectable && onToggle?.(event.shiftKey)}
-      className={`flex w-1/2 min-w-0 overflow-hidden whitespace-pre ${lineTone(line.kind, selected)} ${
-        side === "old" ? "border-r border-divider" : ""
-      } ${selectable ? "cursor-pointer" : ""}`}
-    >
-      <span aria-hidden className={`w-1 shrink-0 ${selected ? "bg-accent" : ""}`} />
-      <span className="w-10 shrink-0 pr-2 text-right text-fg-muted select-none">{number ?? ""}</span>
-      <span data-selectable className={`pr-4 text-fg ${wrap ? "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]" : ""}`}>
-        <LineContent refLine={refLine} />
-        {line.noNewlineAtEnd && <span className="ml-2 text-fg-muted">no newline at end</span>}
-      </span>
-    </div>
+    <>
+      <span className="rg-figures shrink-0">{hunkPlace(hunk)}</span>
+      {context !== "" && <span className="rg-code min-w-0 truncate">{context}</span>}
+    </>
   );
+}
+
+const WORDS: Partial<Record<ChangeKind, { text: string; tone: string }>> = {
+  added: { text: "new", tone: "text-success" },
+  untracked: { text: "new", tone: "text-success" },
+  deleted: { text: "deleted", tone: "text-danger" },
+  type_changed: { text: "other type", tone: "text-info" },
+};
+
+/** A word for files that came or went; that the others changed says the diff below. */
+export function ChangeWord({ kind }: { kind: ChangeKind | null }) {
+  const word = kind === null ? undefined : WORDS[kind];
+  return word === undefined ? null : <span className={`shrink-0 font-semibold ${word.tone}`}>{word.text}</span>;
+}
+
+/** A path with the name of the file in bold. Without enough room the beginning of the folder gives way first. */
+export function FileName({ path }: { path: string }) {
+  const { name, directory } = splitPath(path);
+  return (
+    <span className="flex min-w-0 font-mono text-[0.965em]">
+      {directory !== "" && (
+        <span className="min-w-0 shrink-[1000] truncate text-fg-muted" dir="rtl">
+          <bdi dir="ltr">{directory}/</bdi>
+        </span>
+      )}
+      <span data-selectable className="min-w-0 truncate font-semibold text-fg">
+        {name}
+        {path.endsWith("/") && "/"}
+      </span>
+    </span>
+  );
+}
+
+/** "9 added, 3 removed"; null when there is nothing to count. */
+export function countLines(added: number | null | undefined, removed: number | null | undefined): string | null {
+  const parts: string[] = [];
+  if ((added ?? 0) > 0) parts.push(`${(added as number).toLocaleString("en")} added`);
+  if ((removed ?? 0) > 0) parts.push(`${(removed as number).toLocaleString("en")} removed`);
+  return parts.length === 0 ? null : parts.join(", ");
+}
+
+/**
+ * Files whose diffs are open from the start: from the top, as many as fit on
+ * the screen together with the list, and always the only one. `lines` is the
+ * number of changed lines, null when it is not known.
+ */
+export function filesThatFit(files: ReadonlyArray<{ path: string; lines: number | null }>, room: number): ReadonlySet<string> {
+  if (files.length === 1) return new Set(files.map((file) => file.path));
+  const open: Set<string> = new Set();
+  let left: number = room;
+  for (const { path, lines } of files) {
+    // Unchanged lines around a change and the heading of a hunk.
+    left -= lines === null ? Infinity : lines + 7;
+    if (left < 0) break;
+    open.add(path);
+  }
+  return open;
 }

@@ -1,35 +1,24 @@
 import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
 
 interface EmptyStateProps {
-  icon: LucideIcon;
   title: string;
-  description: string;
+  description: ReactNode;
   action?: ReactNode;
   className?: string;
 }
 
-/**
- * Consistent empty state presentation with icon, explanation, and action.
- * The icon well sits on a soft gradient halo so the moment reads as an
- * intentional pause rather than a blank screen; the hierarchy is otherwise
- * quiet so nothing competes with the primary action.
- */
-export function EmptyState({ icon: Icon, title, description, action, className = "" }: EmptyStateProps) {
+/** Says what would be here and how it gets here, below a line that leads to an empty place. */
+export function EmptyState({ title, description, action, className = "" }: EmptyStateProps) {
   return (
-    <div className={`flex flex-col items-center justify-center py-12 px-4 text-center ${className}`}>
-      <div className="relative mb-4">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute -inset-4 -z-10 rounded-full"
-          style={{ background: "radial-gradient(closest-side, rgb(186 165 216 / 0.14), transparent)" }}
-        />
-        <div className="flex size-12 items-center justify-center rounded-xl border border-border/70 bg-elevated/80 text-fg-muted shadow-raised">
-          <Icon aria-hidden className="size-[22px] text-accent" strokeWidth={1.75} />
-        </div>
-      </div>
-      <h3 className="text-sm font-semibold text-fg">{title}</h3>
-      <p className="mt-1.5 max-w-sm text-xs text-fg-muted leading-relaxed">{description}</p>
+    <div className={`flex flex-col items-start px-8 py-10 ${className}`}>
+      <svg aria-hidden width="146" height="16" fill="none" className="mb-5">
+        <path d="M0 8H48" stroke="var(--rg-lane-0)" strokeWidth="4.5" />
+        <circle cx="48" cy="8" r="4.8" stroke="var(--rg-lane-0)" strokeWidth="4.4" fill="var(--rg-surface)" />
+        <path d="M59 8H130" stroke="var(--rg-next)" strokeWidth="4" strokeDasharray="4 4" />
+        <circle cx="137" cy="8" r="6.5" stroke="var(--rg-next)" strokeWidth="3" />
+      </svg>
+      <h3 className="rg-title text-fg">{title}</h3>
+      <p className="mt-1.5 max-w-[60ch] text-fg-secondary">{description}</p>
       {action && <div className="mt-5 flex items-center gap-2">{action}</div>}
     </div>
   );

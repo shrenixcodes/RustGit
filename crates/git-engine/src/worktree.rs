@@ -107,12 +107,12 @@ pub fn add_worktree(git: &GitExecutor, root: &Path, request: &AddWorktree<'_>) -
     let path: String = request.path.to_string_lossy().into_owned();
     if path.is_empty() || path.starts_with('-') {
         return Err(GitError::InvalidRequest(format!(
-            "'{path}' is not a valid worktree path"
+            "'{path}' cannot be the folder of a worktree."
         )));
     }
     if request.path.exists() && std::fs::read_dir(request.path)?.next().is_some() {
-        return Err(GitError::InvalidRequest(format!(
-            "'{path}' already exists and is not empty"
+        return Err(GitError::AlreadyExists(format!(
+            "'{path}' is already there and is not empty."
         )));
     }
     let mut args: Vec<String> = vec!["worktree".to_owned(), "add".to_owned()];
@@ -135,7 +135,7 @@ pub fn add_worktree(git: &GitExecutor, root: &Path, request: &AddWorktree<'_>) -
         }
         _ => {
             return Err(GitError::InvalidRequest(
-                "give a branch, a new branch (optionally with a commit), or a commit".to_owned(),
+                "A worktree needs a branch, a new branch or a commit.".to_owned(),
             ));
         }
     }
@@ -156,13 +156,13 @@ pub fn remove_worktree(git: &GitExecutor, root: &Path, path: &Path, force: bool)
         .find(|worktree: &&Worktree| same_path(&worktree.path, path))
         .ok_or_else(|| {
             GitError::InvalidRequest(format!(
-                "'{}' is not a worktree of this repository",
+                "'{}' is not a worktree of this repository.",
                 path.display()
             ))
         })?;
     if target.is_main {
         return Err(GitError::InvalidRequest(
-            "the main worktree cannot be removed".to_owned(),
+            "The folder of the repository itself cannot be removed here.".to_owned(),
         ));
     }
     let mut args: Vec<&str> = vec!["worktree", "remove"];

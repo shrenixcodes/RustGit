@@ -80,7 +80,7 @@ fn unknown_revisions_name_the_side() {
         compare_revisions(&repo.git, &repo.root(), "main", "nope", true).expect_err("unknown");
     match error {
         GitError::InvalidRequest(message) => {
-            assert!(message.contains("head revision 'nope'"), "{message}")
+            assert!(message.contains("head side 'nope'"), "{message}")
         }
         other => panic!("unexpected error {other:?}"),
     }

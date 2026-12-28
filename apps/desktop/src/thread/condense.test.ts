@@ -21,10 +21,10 @@ describe("condenseHistory", () => {
   it("keeps heads, merges, forks and roots and reconnects them", () => {
     const result = condenseHistory(commits, new Set(["m3"]));
     expect(result.map((x) => x.oid)).toEqual(["m3", "merge", "base", "root"]);
-    expect(result.find((x) => x.oid === "m3")).toEqual({ oid: "m3", parents: ["merge"], hidden: 1 });
+    expect(result.find((x) => x.oid === "m3")).toEqual({ oid: "m3", parents: ["merge"], hidden: 1, merge: false, open: false });
     // Both merge parents lead back to the fork point "base".
-    expect(result.find((x) => x.oid === "merge")).toEqual({ oid: "merge", parents: ["base"], hidden: 3 });
-    expect(result.find((x) => x.oid === "base")).toEqual({ oid: "base", parents: ["root"], hidden: 0 });
+    expect(result.find((x) => x.oid === "merge")).toEqual({ oid: "merge", parents: ["base"], hidden: 3, merge: true, open: false });
+    expect(result.find((x) => x.oid === "base")).toEqual({ oid: "base", parents: ["root"], hidden: 0, merge: false, open: false });
   });
 
   it("keeps a branch head even when it is a plain commit", () => {
@@ -33,8 +33,8 @@ describe("condenseHistory", () => {
     expect(result.find((x) => x.oid === "merge")?.parents).toEqual(["base", "f1"]);
   });
 
-  it("drops edges to parents outside the loaded history", () => {
+  it("drops edges to parents outside the loaded history and says that it goes on there", () => {
     const partial: GraphCommit[] = [c("a", "b"), c("b", "not-loaded")];
-    expect(condenseHistory(partial, new Set(["a"]))).toEqual([{ oid: "a", parents: [], hidden: 0 }]);
+    expect(condenseHistory(partial, new Set(["a"]))).toEqual([{ oid: "a", parents: [], hidden: 0, merge: false, open: true }]);
   });
 });

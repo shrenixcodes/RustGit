@@ -184,9 +184,10 @@ pub async fn apply_hunk(
     state: State<'_, AppState>,
     id: i64,
     path: String,
+    original_path: Option<String>,
     side: DiffSide,
     action: HunkAction,
-    hunk_header: String,
+    hunk_id: String,
     line_indices: Option<Vec<usize>>,
     context_lines: Option<u32>,
 ) -> CommandResult<StatusSnapshot> {
@@ -196,9 +197,10 @@ pub async fn apply_hunk(
             root,
             &HunkRequest {
                 path: &path,
+                original_path: original_path.as_deref(),
                 side,
                 action,
-                hunk_header: &hunk_header,
+                hunk_id: &hunk_id,
                 line_indices: line_indices.as_deref(),
                 context_lines: context_lines.unwrap_or(DEFAULT_CONTEXT_LINES),
             },

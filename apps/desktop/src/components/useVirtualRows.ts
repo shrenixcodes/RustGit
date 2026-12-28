@@ -8,40 +8,81 @@ export interface VirtualWindow {
   start: number;
   /** Last rendered row index (exclusive). */
   end: number;
-  /** Height of the full list, for the spacer. */
-  totalHeight: number;
-  /** Scrolls the minimum distance needed to make `index` fully visible. */
-  ensureVisible: (index: number) => void;
+  /**
+   * Scrolls the minimum distance needed to show the rows from `index` to
+   * `last`; when they do not fit, `index` comes to the top. `covered` is how
+   * much of the top something else stands in front of.
+   */
+  ensureVisible: (index: number, last?: number, covered?: number) => void;
+}
+
+/** A row that is the same one as long as its key is. */
+interface KeyedRow {
+  key: string;
+}
+
+/** Top of every row, and as one more entry the height of all of them. */
+export function offsetsOf(heights: readonly number[]): readonly number[] {
+  const offsets: number[] = [0];
+  let top = 0;
+  for (const height of heights) offsets.push((top += height));
+  return offsets;
+}
+
+/** The row at a distance from the top (the last one when it is further down). */
+export function rowAtOffset(offsets: readonly number[], distance: number): number {
+  let low = 0;
+  let high: number = offsets.length - 2;
+  while (low < high) {
+    const middle: number = (low + high + 1) >> 1;
+    if ((offsets[middle] as number) <= distance) low = middle;
+    else high = middle - 1;
+  }
+  return Math.max(0, low);
 }
 
 /** Pure window computation, exported for tests. */
-export function computeWindow(
-  count: number,
-  rowHeight: number,
-  scrollTop: number,
-  viewportHeight: number,
-  overscan: number,
-): { start: number; end: number } {
-  if (count === 0 || rowHeight <= 0) {
-    return { start: 0, end: 0 };
-  }
-  const first: number = Math.floor(Math.max(0, scrollTop) / rowHeight);
-  const visible: number = Math.ceil(viewportHeight / rowHeight) + 1;
-  const start: number = Math.max(0, Math.min(count - 1, first - overscan));
-  const end: number = Math.min(count, first + visible + overscan);
-  return { start, end: Math.max(end, start + 1) };
+export function computeWindow(offsets: readonly number[], scrollTop: number, viewportHeight: number, overscan: number): { start: number; end: number } {
+  const count: number = offsets.length - 1;
+  if (count <= 0) return { start: 0, end: 0 };
+  const top: number = Math.max(0, scrollTop);
+  const start: number = Math.max(0, rowAtOffset(offsets, top) - overscan);
+  const end: number = Math.min(count, rowAtOffset(offsets, top + viewportHeight) + 1 + overscan);
+  return { start, end };
 }
 
 /**
- * Windowed rendering for lists with a fixed row height. Only rows in (and
- * near) the viewport are mounted, so lists of any length render in constant time.
+ * Where to scroll so that what is on screen stays there after rows above it
+ * came, went or changed their height: the first row on screen that still
+ * exists keeps its place. When none of them does, the nearest row above them
+ * comes to the top. Exported for tests.
  */
-export function useVirtualRows(
-  container: RefObject<HTMLElement | null>,
-  count: number,
-  rowHeight: number,
-  overscan: number = 8,
-): VirtualWindow {
+export function keepPlace(
+  before: { rows: readonly KeyedRow[]; offsets: readonly number[] },
+  after: { rows: readonly KeyedRow[]; offsets: readonly number[] },
+  scrollTop: number,
+  viewportHeight: number,
+): number {
+  if (scrollTop <= 0 || before.rows.length === 0) return scrollTop;
+  const places: Map<string, number> = new Map(after.rows.map((row, index) => [row.key, after.offsets[index] as number]));
+  const first: number = rowAtOffset(before.offsets, scrollTop);
+  for (let index = first; index < before.rows.length && (before.offsets[index] as number) < scrollTop + viewportHeight; index += 1) {
+    const place: number | undefined = places.get((before.rows[index] as KeyedRow).key);
+    if (place !== undefined) return Math.max(0, place + scrollTop - (before.offsets[index] as number));
+  }
+  for (let index = first - 1; index >= 0; index -= 1) {
+    const place: number | undefined = places.get((before.rows[index] as KeyedRow).key);
+    if (place !== undefined) return place;
+  }
+  return 0;
+}
+
+/**
+ * Windowed rendering for lists whose row heights are known beforehand. Only
+ * rows in (and near) the viewport are mounted, so lists of any length render
+ * in constant time.
+ */
+export function useVirtualRows(container: RefObject<HTMLElement | null>, rows: readonly KeyedRow[], offsets: readonly number[], overscan: number = 8): VirtualWindow {
   const scrollTopRef = useRef<number>(0);
   const [viewportHeight, setViewportHeight] = useState<number>(FALLBACK_VIEWPORT);
   const [, setWindowTick] = useState<number>(0);
@@ -50,14 +91,14 @@ export function useVirtualRows(
   // so track the element itself rather than the ref object.
   const [element, setElement] = useState<HTMLElement | null>(null);
 
-  const { start, end } = computeWindow(count, rowHeight, scrollTopRef.current, viewportHeight, overscan);
-  const latestRef = useRef({ count, rowHeight, viewportHeight, overscan, start, end });
-  latestRef.current = { count, rowHeight, viewportHeight, overscan, start, end };
+  const { start, end } = computeWindow(offsets, scrollTopRef.current, viewportHeight, overscan);
+  const latestRef = useRef({ offsets, viewportHeight, overscan, start, end });
+  latestRef.current = { offsets, viewportHeight, overscan, start, end };
 
   const syncScrollRange = useCallback((nextTop: number): void => {
     scrollTopRef.current = nextTop;
     const cur = latestRef.current;
-    const next = computeWindow(cur.count, cur.rowHeight, nextTop, cur.viewportHeight, cur.overscan);
+    const next = computeWindow(cur.offsets, nextTop, cur.viewportHeight, cur.overscan);
     if (next.start !== cur.start || next.end !== cur.end) {
       setWindowTick((tick) => tick + 1);
     }
@@ -84,26 +125,39 @@ export function useVirtualRows(
     };
   }, [element, syncScrollRange]);
 
+  const drawn = useRef({ rows, offsets });
+  useLayoutEffect(() => {
+    const before = drawn.current;
+    drawn.current = { rows, offsets };
+    if (container.current === null || before.offsets === offsets) return;
+    // Not the element's own scrollTop: a list that became shorter has been cut off already.
+    const place: number = keepPlace(before, drawn.current, scrollTopRef.current, latestRef.current.viewportHeight);
+    if (place === scrollTopRef.current) return;
+    container.current.scrollTop = place;
+    syncScrollRange(container.current.scrollTop);
+  }, [container, rows, offsets, syncScrollRange]);
+
   const ensureVisible = useCallback(
-    (index: number): void => {
+    (index: number, last: number = index, covered: number = 0): void => {
       const target: HTMLElement | null = container.current;
-      if (target === null) {
+      const tops: readonly number[] = latestRef.current.offsets;
+      if (target === null || index < 0 || index >= tops.length - 1) {
         return;
       }
-      const top: number = index * rowHeight;
-      const bottom: number = top + rowHeight;
+      const top: number = Math.max(0, (tops[index] as number) - covered);
+      const bottom: number = tops[Math.min(last + 1, tops.length - 1)] as number;
       const height: number = target.clientHeight > 0 ? target.clientHeight : FALLBACK_VIEWPORT;
       if (top < target.scrollTop) {
         target.scrollTop = top;
         syncScrollRange(top);
       } else if (bottom > target.scrollTop + height) {
-        const nextTop: number = bottom - height;
+        const nextTop: number = Math.min(top, bottom - height);
         target.scrollTop = nextTop;
         syncScrollRange(nextTop);
       }
     },
-    [container, rowHeight, syncScrollRange],
+    [container, syncScrollRange],
   );
 
-  return { start, end, totalHeight: count * rowHeight, ensureVisible };
+  return { start, end, ensureVisible };
 }

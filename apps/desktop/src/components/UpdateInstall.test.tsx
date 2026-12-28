@@ -48,9 +48,9 @@ describe("update installation", () => {
     fireEvent.click(buttons[0]!);
     fireEvent.click(buttons[1]!);
     await waitFor(() => expect(invokeMock.mock.calls.filter(([command]) => command === "install_update")).toHaveLength(1));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Preparing installer…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Getting the installer…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true));
     await act(async () => { finish(); await pending; });
-    expect(await screen.findAllByText("Installer is ready. RustGit will now close.")).toHaveLength(2);
+    expect(await screen.findAllByText("The installer is ready. RustGit closes now.")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "Closing…" }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
   });
 
@@ -71,9 +71,9 @@ describe("update installation", () => {
     const fallback = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation((command: string, args?: unknown) => command === "install_update" ? pending : fallback(command, args));
     renderUpdateSurfaces();
-    fireEvent.click(await screen.findByRole("button", { name: "Dismiss update notification" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     fireEvent.click(await screen.findByRole("button", { name: "Install update" }));
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Preparing installer…" })).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Getting the installer…" })).toHaveLength(2));
   });
 
   it("offers the release page when installation must be manual", async () => {

@@ -53,6 +53,7 @@ pub async fn set_remote_url(
     url: String,
     push: bool,
 ) -> CommandResult<Vec<Remote>> {
+    let _turn = state.locks.network(id).await;
     write(&state, id, move |git, root| {
         remote::set_remote_url(git, root, &name, &url, push)?;
         remote::list_remotes(git, root)
@@ -66,6 +67,8 @@ pub async fn remove_remote(
     id: i64,
     name: String,
 ) -> CommandResult<Vec<Remote>> {
+    // A fetch that still runs would bring its branches back.
+    let _turn = state.locks.network(id).await;
     write(&state, id, move |git, root| {
         remote::remove_remote(git, root, &name)?;
         remote::list_remotes(git, root)
@@ -78,8 +81,9 @@ type OperationWork = Box<
 >;
 
 /// Registers and starts a repository-scoped operation in the background. These
-/// operations update refs only (fetch, push), so they hold the read lock:
-/// reads continue while mutations wait.
+/// operations update refs only (fetch, push), which Git guards by itself, so
+/// they hold no lock: one that waits for the network would hold up the next
+/// commit, and with it everything that is read after it.
 fn start_repository_operation(
     app: AppHandle,
     state: &AppState,
@@ -93,7 +97,8 @@ fn start_repository_operation(
     let task_id: String = operation_id.clone();
     tauri::async_runtime::spawn(async move {
         let state: State<'_, AppState> = app.state::<AppState>();
-        let read_guard = state.locks.read(id).await;
+        let turn = state.locks.network(id).await;
+        state.locks.settled(id).await;
         let git: GitExecutor = if interactive {
             state.git.clone()
         } else {
@@ -108,7 +113,7 @@ fn start_repository_operation(
             Ok(work(&git, &root, &token, &mut report)?)
         })
         .await;
-        drop(read_guard);
+        drop(turn);
         finish(&app, &state, &task_id, Some(id), result, false);
     });
     OperationStarted { operation_id }
@@ -185,7 +190,8 @@ pub fn start_fetch(
     let interactive: bool = background != Some(true);
     tauri::async_runtime::spawn(async move {
         let state: State<'_, AppState> = app.state::<AppState>();
-        let read_guard = state.locks.read(id).await;
+        let turn = state.locks.network(id).await;
+        state.locks.settled(id).await;
         let git: GitExecutor = if interactive {
             state.git.clone()
         } else {
@@ -208,7 +214,7 @@ pub fn start_fetch(
             )?)
         })
         .await;
-        drop(read_guard);
+        drop(turn);
         let changed: bool = matches!(result, Ok(true));
         let unchanged: bool = matches!(result, Ok(false));
         if changed {
@@ -219,9 +225,9 @@ pub fn start_fetch(
     OperationStarted { operation_id }
 }
 
-/// Pulls in two phases: the fetch holds only the read lock, so status, diffs
-/// and history stay responsive during a slow download; the write lock is
-/// taken just for the fast-forward, merge or rebase.
+/// Pulls in two phases: the fetch holds no lock, so everything else goes on
+/// during a slow download; the write lock is taken just for the fast-forward,
+/// merge or rebase.
 #[tauri::command]
 pub fn start_pull(
     app: AppHandle,
@@ -237,7 +243,8 @@ pub fn start_pull(
         let kind: OperationKind = OperationKind::Pull;
         let database: Arc<Database> = Arc::clone(&state.database);
 
-        let read_guard = state.locks.read(id).await;
+        let turn = state.locks.network(id).await;
+        state.locks.settled(id).await;
         let git: GitExecutor = state.git.clone();
         let fetch_token: CancelToken = token.clone();
         let emitter: AppHandle = app.clone();
@@ -249,7 +256,6 @@ pub fn start_pull(
             Ok((root, fetched))
         })
         .await;
-        drop(read_guard);
 
         let result: CommandResult<()> = match fetched {
             Err(error) => Err(error),
@@ -268,6 +274,7 @@ pub fn start_pull(
                 integrated
             }
         };
+        drop(turn);
         if result.is_ok() {
             schedule_commit_graph(&app, id);
         }
@@ -286,6 +293,11 @@ fn stopped_with_conflicts(result: &IntegrationResult) -> GitResult<()> {
         InProgress::Rebasing => "rebase",
         _ => "merge",
     };
+    if let Some(reason) = &result.reason {
+        return Err(GitError::InvalidRequest(format!(
+            "The {operation} stopped and waits for you. Git says:\n{reason}"
+        )));
+    }
     let count: usize = result.conflicted.len();
     Err(GitError::OperationInProgress(format!(
         "{operation} with {count} conflicted file{} from this pull",

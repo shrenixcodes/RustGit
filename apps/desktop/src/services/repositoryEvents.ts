@@ -2,80 +2,37 @@ import { useEffect } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ipc } from "./ipc";
-import { invalidateDiffsForPaths, queryKeys, resetLogToFirstPage } from "./queries";
-import type { ChangeScope, FileStatus, RepositoryChangedEvent, StatusSnapshot } from "./types";
+import { queryKeys, refreshPaths, reloadLog } from "./queries";
+import type { ChangeScope, RepositoryChangedEvent } from "./types";
 
-function fileSignature(file: FileStatus): string {
-  return `${file.staged ?? ""}|${file.unstaged ?? ""}|${file.conflicted ? 1 : 0}|${file.originalPath ?? ""}|${file.untrackedCount ?? ""}`;
-}
-
-function diffStatusPaths(before: readonly FileStatus[], after: readonly FileStatus[]): Set<string> {
-  const prevMap: Map<string, string> = new Map(before.map((file) => [file.path, fileSignature(file)]));
-  const nextMap: Map<string, string> = new Map(after.map((file) => [file.path, fileSignature(file)]));
-  const changed: Set<string> = new Set();
-  for (const [path, sig] of prevMap) {
-    if (nextMap.get(path) !== sig) changed.add(path);
-  }
-  for (const [path, sig] of nextMap) {
-    if (prevMap.get(path) !== sig) changed.add(path);
-  }
-  return changed;
-}
-
-/** Maps a `repository-changed` event to the cached queries it makes stale (EVENT_CONTRACT.md). */
+/**
+ * Maps a `repository-changed` event to the cached queries it makes stale (EVENT_CONTRACT.md).
+ * What was staged or committed is not named here: the diffs follow the status, see `followStatus`.
+ */
 export function invalidateForChange(client: QueryClient, event: RepositoryChangedEvent): void {
   const id: number = event.repositoryId;
   const scopes: ReadonlySet<string> = new Set(event.scopes);
+  // Also after a push or fetch in a terminal: how far the branch is ahead or behind is part of it.
+  const read: Promise<void> = client.invalidateQueries({ queryKey: queryKeys.status(id) });
   if (scopes.has("worktree") || scopes.has("index") || scopes.has("head")) {
-    const prevStatus: StatusSnapshot | undefined = client.getQueryData<StatusSnapshot>(queryKeys.status(id));
-    if (scopes.has("head") || prevStatus === undefined) {
-      void client.invalidateQueries({ queryKey: queryKeys.status(id) });
-      void client.invalidateQueries({ queryKey: queryKeys.diffs(id) });
-      if (client.getQueriesData({ queryKey: queryKeys.untrackedDirs(id) }).length > 0) {
-        void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(id) });
-      }
-    } else {
-      const worktreePaths: string[] | null | undefined = event.worktreePaths;
-      void client.invalidateQueries({ queryKey: queryKeys.status(id) }).then(() => {
-        if (worktreePaths === null) {
-          void client.invalidateQueries({ queryKey: queryKeys.diffs(id) });
-          void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(id) });
-          return;
-        }
-        const nextStatus: StatusSnapshot | undefined = client.getQueryData<StatusSnapshot>(queryKeys.status(id));
-        if (nextStatus === undefined) {
-          void client.invalidateQueries({ queryKey: queryKeys.diffs(id) });
-          return;
-        }
-        const changed: Set<string> = diffStatusPaths(prevStatus.files, nextStatus.files);
-        if (worktreePaths !== undefined) {
-          for (const path of worktreePaths) changed.add(path);
-        }
-        invalidateDiffsForPaths(client, id, changed);
-        if (changed.size > 0) {
-          void client.invalidateQueries({
-            queryKey: queryKeys.untrackedDirs(id),
-            predicate: (query) => {
-              const dir: unknown = query.queryKey[3];
-              if (typeof dir !== "string") return false;
-              const prefix: string = dir.endsWith("/") ? dir : `${dir}/`;
-              for (const path of changed) {
-                if (path === dir || path.startsWith(prefix)) return true;
-              }
-              return false;
-            },
-          });
-        }
-      });
-    }
     void client.invalidateQueries({ queryKey: queryKeys.totals(id) });
   }
-  if (scopes.has("head") || scopes.has("config")) {
+  if (scopes.has("worktree")) {
+    // The status first, so that no diff is asked for of a file that is not changed any more.
+    void read.then(() => {
+      if (event.worktreePaths != null) return refreshPaths(client, id, event.worktreePaths);
+      // More files were edited than the event can name.
+      void client.invalidateQueries({ queryKey: queryKeys.diffs(id) });
+      void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(id) });
+    });
+  }
+  // It says who commits, and whether the last commit is on the remote already.
+  if (scopes.has("head") || scopes.has("refs") || scopes.has("config")) {
     void client.invalidateQueries({ queryKey: queryKeys.commitContext(id) });
   }
   if (scopes.has("refs") || scopes.has("head")) {
     void client.invalidateQueries({ queryKey: queryKeys.refs(id) });
-    resetLogToFirstPage(client, id);
+    void reloadLog(client, id);
     // refs/stash is a ref; worktrees show their branch and HEAD.
     void client.invalidateQueries({ queryKey: queryKeys.stashes(id) });
     void client.invalidateQueries({ queryKey: queryKeys.worktrees(id) });

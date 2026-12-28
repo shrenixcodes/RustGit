@@ -98,8 +98,9 @@ describe("layoutCommits", () => {
   it("joins an existing lane when two children share a first parent", () => {
     const { rows } = layoutCommits([c("x", "p"), c("y", "p"), c("p")], initialLayoutState(null));
     expect(lanes(rows)).toEqual({ x: 0, y: 1, p: 0 });
-    // y's lane routes into the lane already waiting for p, then closes.
-    expect(rows[1]?.outgoing).toEqual([{ lane: 0, color: rows[0]?.color }]);
+    // y's lane routes into the lane already waiting for p, in its own colour, then closes.
+    expect(rows[1]?.outgoing).toEqual([{ lane: 0, color: rows[1]?.color }]);
+    expect(rows[1]?.color).not.toBe(rows[0]?.color);
   });
 
   it("produces identical rows when history arrives in pages", () => {

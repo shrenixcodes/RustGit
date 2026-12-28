@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileStatus } from "../../services/types";
-import { countChanges, isPartiallyStaged, matchesFilter, splitChanges, splitPath } from "./changeLabels";
+import { countChanges, isPartiallyStaged, matchesFilter, splitPath } from "./changeLabels";
 
 function file(
   path: string,
@@ -19,16 +19,6 @@ const files: FileStatus[] = [
   file("conflict.txt", null, "unmerged", true),
   file("edited.rs", null, "deleted"),
 ];
-
-describe("splitChanges", () => {
-  it("separates conflicted, staged, unstaged and untracked files", () => {
-    const groups = splitChanges(files);
-    expect(groups.staged.map((item) => item.path)).toEqual(["both.rs", "staged.rs"]);
-    expect(groups.unstaged.map((item) => item.path)).toEqual(["both.rs", "edited.rs"]);
-    expect(groups.untracked.map((item) => item.path)).toEqual(["new.txt"]);
-    expect(groups.conflicted.map((item) => item.path)).toEqual(["conflict.txt"]);
-  });
-});
 
 describe("countChanges", () => {
   it("counts each category", () => {

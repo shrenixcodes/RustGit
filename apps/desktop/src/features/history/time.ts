@@ -1,43 +1,49 @@
-const UNITS: ReadonlyArray<[Intl.RelativeTimeFormatUnit, number]> = [
-  ["year", 365 * 24 * 3600],
-  ["month", 30 * 24 * 3600],
-  ["week", 7 * 24 * 3600],
-  ["day", 24 * 3600],
-  ["hour", 3600],
-  ["minute", 60],
-];
+/** Git stores any number as a date; a JavaScript date ends in the year 275760. */
+const LAST_SECOND = 8.64e12;
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
 
-const relative: Intl.RelativeTimeFormat = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
-const absolute: Intl.DateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+/** The interface is in English, so its dates are too, written the way the person's own English is. */
+const LOCALE: string = navigator.language.startsWith("en") ? navigator.language : "en-GB";
+const clock: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { timeStyle: "short" });
+const seconds: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { timeStyle: "medium" });
+const dayAndClock: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+const day: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric" });
+const complete: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { dateStyle: "full", timeStyle: "short" });
 
-const MAX_TIME_CACHE = 512;
-const relativeLabelCache: Map<string, string> = new Map();
-const absoluteLabelCache: Map<number, string> = new Map();
-
-function remember<K>(cache: Map<K, string>, key: K, value: string): string {
-  if (cache.size >= MAX_TIME_CACHE) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-  }
-  cache.set(key, value);
-  return value;
+function dateOf(seconds: number): Date | null {
+  return Number.isFinite(seconds) && Math.abs(seconds) <= LAST_SECOND ? new Date(seconds * 1000) : null;
 }
 
-/** "3 days ago" style time for a Unix-seconds timestamp. */
+/** Short time for a row: how long ago it was today, then the day it was. */
 export function formatRelative(seconds: number, nowMs: number = Date.now()): string {
-  const delta: number = seconds - Math.round(nowMs / 1000);
-  for (const [unit, size] of UNITS) {
-    if (Math.abs(delta) >= size) {
-      const count: number = Math.round(delta / size);
-      const key = `${unit}:${count}`;
-      return relativeLabelCache.get(key) ?? remember(relativeLabelCache, key, relative.format(count, unit));
-    }
-  }
-  return "just now";
+  const date: Date | null = dateOf(seconds);
+  if (date === null) return "unknown date";
+  const now: Date = new Date(nowMs);
+  const age: number = Math.floor(nowMs / 1000) - seconds;
+  if (age > -MINUTE && age < MINUTE) return "just now";
+  if (age >= MINUTE && age < HOUR) return `${Math.floor(age / MINUTE)} min ago`;
+  const midnight: number = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (age >= HOUR && (date.getTime() >= midnight || age < 6 * HOUR)) return `${Math.floor(age / HOUR)} h ago`;
+  const yesterday: number = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  if (age > 0 && date.getTime() >= yesterday) return `Yesterday, ${clock.format(date)}`;
+  return date.getFullYear() === now.getFullYear() ? dayAndClock.format(date) : day.format(date);
 }
 
+/** The complete date, for tooltips and details. */
 export function formatAbsolute(seconds: number): string {
-  return absoluteLabelCache.get(seconds) ?? remember(absoluteLabelCache, seconds, absolute.format(seconds * 1000));
+  const date: Date | null = dateOf(seconds);
+  return date === null ? `unknown date (${seconds})` : complete.format(date);
+}
+
+/** The time of day to the second, for a list of what has just happened. */
+export function formatClock(milliseconds: number): string {
+  return seconds.format(milliseconds);
+}
+
+/** Value for the `dateTime` attribute; absent when there is no such date. */
+export function isoTime(seconds: number): string | undefined {
+  return dateOf(seconds)?.toISOString();
 }
 
 /** Start of the local day for a `yyyy-mm-dd` date input value, in Unix seconds. */
@@ -45,8 +51,8 @@ export function dayStart(value: string): number | null {
   const date: Date = new Date(`${value}T00:00:00`);
   if (Number.isNaN(date.getTime())) return null;
   // Engines roll impossible days over ("2026-02-30" becomes 2 March): refuse them.
-  const [year, month, day] = value.split("-").map(Number);
-  if (date.getFullYear() !== year || date.getMonth() + 1 !== month || date.getDate() !== day) return null;
+  const [year, month, dayOfMonth] = value.split("-").map(Number);
+  if (date.getFullYear() !== year || date.getMonth() + 1 !== month || date.getDate() !== dayOfMonth) return null;
   return Math.floor(date.getTime() / 1000);
 }
 

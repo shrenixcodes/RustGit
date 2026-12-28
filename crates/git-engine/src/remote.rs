@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{GitError, GitResult};
 use crate::executor::{CancelToken, GitExecutor};
 use crate::history::validate_revision;
-use crate::integrate::{IntegrationResult, MergeStrategy, merge_branch, rebase_branch};
+use crate::integrate::{IntegrationResult, MergeStrategy, merge_branch, rebase_onto_upstream};
 use crate::redact::redact_credentials;
+use crate::refs::checked_out_branch;
 use crate::repository::{RepositoryLocation, discover};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -49,7 +50,7 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
 }
 
 fn validate_remote_name(git: &GitExecutor, root: &Path, name: &str) -> GitResult<()> {
-    let invalid = || GitError::InvalidRequest(format!("'{name}' is not a valid remote name"));
+    let invalid = || GitError::InvalidRequest(format!("'{name}' cannot be the name of a remote."));
     if name.is_empty() || name.starts_with('-') || name.contains('/') {
         return Err(invalid());
     }
@@ -68,7 +69,7 @@ fn validate_remote_name(git: &GitExecutor, root: &Path, name: &str) -> GitResult
 fn validate_url(url: &str) -> GitResult<()> {
     if url.trim().is_empty() || url.starts_with('-') || url.contains('\0') {
         return Err(GitError::InvalidRequest(format!(
-            "'{}' is not a valid remote URL",
+            "'{}' cannot be the address of a remote.",
             redact_credentials(url)
         )));
     }
@@ -135,6 +136,47 @@ pub fn add_remote(git: &GitExecutor, root: &Path, name: &str, url: &str) -> GitR
     Ok(())
 }
 
+fn setting(git: &GitExecutor, root: &Path, key: &str) -> GitResult<Option<String>> {
+    let output: std::process::Output = git.run_unchecked(root, ["config", "--get", key], None)?;
+    let value: String = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(Some(value).filter(|value: &String| output.status.success() && !value.is_empty()))
+}
+
+/// What to store when `url` was typed. An address is shown with `***` in place
+/// of a name or token: that part stays as it is while it goes to the same server.
+fn with_hidden_part(
+    git: &GitExecutor,
+    root: &Path,
+    name: &str,
+    url: &str,
+    push: bool,
+) -> GitResult<String> {
+    let Some((scheme, address)) = url.split_once("://***@") else {
+        return Ok(url.to_owned());
+    };
+    let mut stored: Option<String> = None;
+    if push {
+        stored = setting(git, root, &format!("remote.{name}.pushurl"))?;
+    }
+    if stored.is_none() {
+        stored = setting(git, root, &format!("remote.{name}.url"))?;
+    }
+    let server = |address: &str| address.split('/').next().unwrap_or_default().to_owned();
+    stored
+        .as_deref()
+        .and_then(|stored: &str| stored.strip_prefix(scheme)?.strip_prefix("://"))
+        .and_then(|stored: &str| {
+            let known: String = server(stored);
+            let (hidden, host) = known.rsplit_once('@')?;
+            (host == server(address)).then(|| format!("{scheme}://{hidden}@{address}"))
+        })
+        .ok_or_else(|| {
+            GitError::InvalidRequest(
+                "The *** in this address stands for a hidden name or token, which belongs to another server. Type that part again, or leave it out.".to_owned(),
+            )
+        })
+}
+
 pub fn set_remote_url(
     git: &GitExecutor,
     root: &Path,
@@ -144,6 +186,7 @@ pub fn set_remote_url(
 ) -> GitResult<()> {
     validate_remote_name(git, root, name)?;
     validate_url(url)?;
+    let url: &str = &with_hidden_part(git, root, name, url, push)?;
     let mut args: Vec<&str> = vec!["remote", "set-url"];
     if push {
         args.push("--push");
@@ -237,23 +280,6 @@ pub enum PullMode {
     Rebase,
 }
 
-/// Fetches the upstream's remote (cancellable), then integrates the upstream
-/// branch with a fast-forward, merge or rebase (not cancellable).
-pub fn pull(
-    git: &GitExecutor,
-    root: &Path,
-    mode: PullMode,
-    cancel: &CancelToken,
-    on_progress: &mut dyn FnMut(Progress),
-) -> GitResult<IntegrationResult> {
-    let fetched: PullFetch = pull_fetch(git, root, cancel, on_progress)?;
-    // From here on the working tree changes; cancelling is no longer possible.
-    if !cancel.commit() {
-        return Err(GitError::Cancelled);
-    }
-    pull_integrate(git, root, mode, &fetched)
-}
-
 /// What the fetch phase of a pull fetched for, checked again before integrating.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullFetch {
@@ -280,7 +306,8 @@ pub fn pull_fetch(
     )?;
     if !upstream.status.success() {
         return Err(GitError::InvalidRequest(
-            "the current branch has no upstream branch".to_owned(),
+            "The current branch follows no branch on a remote, so there is nothing to pull."
+                .to_owned(),
         ));
     }
     let branch: String = current_branch(git, root)?;
@@ -312,27 +339,39 @@ pub fn pull_integrate(
     let branch: String = current_branch(git, root)?;
     if branch != fetched.branch {
         return Err(GitError::InvalidRequest(format!(
-            "the current branch changed from '{}' to '{branch}' during the pull",
+            "The branch changed from '{}' to '{branch}' during the pull, so nothing was merged.",
             fetched.branch
         )));
     }
     match mode {
         PullMode::FfOnly => merge_branch(git, root, "@{upstream}", MergeStrategy::FfOnly),
         PullMode::Merge => merge_branch(git, root, "@{upstream}", MergeStrategy::Default),
-        PullMode::Rebase => rebase_branch(git, root, "@{upstream}"),
+        PullMode::Rebase => rebase_onto_upstream(git, root),
+    }
+}
+
+/// The remote and the branch on it that a local branch follows, whatever is checked out.
+fn upstream_of(git: &GitExecutor, root: &Path, branch: &str) -> GitResult<(String, String)> {
+    validate_revision(branch)?;
+    let of_branch = |key: &str| setting(git, root, &format!("branch.{branch}.{key}"));
+    match (of_branch("remote")?, of_branch("merge")?) {
+        // "." means that it follows another local branch.
+        (Some(remote), Some(target)) if remote != "." => Ok((remote, target)),
+        _ => Err(GitError::InvalidRequest(format!(
+            "'{branch}' follows no branch on a remote. Publish it first."
+        ))),
     }
 }
 
 fn current_branch(git: &GitExecutor, root: &Path) -> GitResult<String> {
-    Ok(git
-        .run_text(root, ["symbolic-ref", "--short", "HEAD"])?
-        .trim()
-        .to_owned())
+    checked_out_branch(git, root)?
+        .ok_or_else(|| GitError::InvalidRequest("No branch is checked out.".to_owned()))
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PushRequest<'a> {
     pub remote: Option<&'a str>,
+    /// Without a remote: goes to the branch it follows, which may have another name.
     pub branch: Option<&'a str>,
     pub set_upstream: bool,
     /// `--force-with-lease`; plain `--force` is never used.
@@ -346,7 +385,14 @@ pub fn push(
     request: &PushRequest<'_>,
     on_progress: &mut dyn FnMut(Progress),
 ) -> GitResult<()> {
-    let mut args: Vec<String> = vec!["push".to_owned(), "--progress".to_owned()];
+    let mut args: Vec<String> = Vec::new();
+    // With this old setting, Git pushes every branch that the remote has too, by force as well.
+    if request.branch.is_none()
+        && setting(git, root, "push.default")?.as_deref() == Some("matching")
+    {
+        args.extend(["-c".to_owned(), "push.default=simple".to_owned()]);
+    }
+    args.extend(["push".to_owned(), "--progress".to_owned()]);
     if request.set_upstream {
         args.push("--set-upstream".to_owned());
     }
@@ -361,17 +407,46 @@ pub fn push(
             args.push(remote.to_owned());
             if let Some(branch) = branch {
                 validate_revision(branch)?;
-                args.push(branch.to_owned());
+                // In full, because a tag may have the same name, and "+name" would mean by force.
+                args.push(format!("refs/heads/{branch}:refs/heads/{branch}"));
             }
         }
-        (None, Some(_)) => {
-            return Err(GitError::InvalidRequest(
-                "a branch can only be pushed to a named remote".to_owned(),
-            ));
+        (None, Some(branch)) => {
+            let (remote, target) = upstream_of(git, root, branch)?;
+            args.push(remote);
+            args.push(format!("refs/heads/{branch}:{target}"));
         }
         (None, None) => {}
     }
-    run_network(git, root, &args, &CancelToken::uncancellable(), on_progress)
+    run_network(git, root, &args, &CancelToken::uncancellable(), on_progress).map_err(classify_push)
+}
+
+/// Turns "! [rejected]" lines of a push into a typed error. What the remote
+/// itself refused ("! [remote rejected]") keeps its own words.
+fn classify_push(error: GitError) -> GitError {
+    let GitError::CommandFailed { ref stderr, .. } = error else {
+        return error;
+    };
+    let rejected: Vec<&str> = stderr
+        .lines()
+        .filter(|line: &&str| line.contains("! [rejected]"))
+        .collect();
+    let says = |reasons: &[&str]| {
+        rejected
+            .iter()
+            .any(|line: &&str| reasons.iter().any(|reason: &&str| line.contains(reason)))
+    };
+    if says(&["stale info", "remote ref updated since checkout"]) {
+        GitError::PushRejected(
+            "The branch on the remote has changed since you last fetched it, so nothing was replaced. Fetch and look at the new commits first.",
+        )
+    } else if says(&["fetch first", "non-fast-forward"]) {
+        GitError::PushRejected(
+            "The remote has commits that you do not have, so nothing was pushed. Pull them first.",
+        )
+    } else {
+        error
+    }
 }
 
 pub fn delete_remote_branch(
@@ -383,9 +458,15 @@ pub fn delete_remote_branch(
 ) -> GitResult<()> {
     validate_remote_name(git, root, remote)?;
     validate_revision(branch)?;
-    let args: Vec<String> = ["push", "--progress", remote, "--delete", branch]
-        .map(str::to_owned)
-        .to_vec();
+    let args: Vec<String> = [
+        "push",
+        "--progress",
+        remote,
+        "--delete",
+        &format!("refs/heads/{branch}"),
+    ]
+    .map(str::to_owned)
+    .to_vec();
     run_network(git, root, &args, &CancelToken::uncancellable(), on_progress)
 }
 
@@ -414,18 +495,20 @@ pub fn clone(
     let name: String = match directory_name {
         Some(name) => name.to_owned(),
         None => directory_name_from_url(url).ok_or_else(|| {
-            GitError::InvalidRequest("cannot derive a directory name from the URL".to_owned())
+            GitError::InvalidRequest(
+                "The address does not say how to name the folder. Give it a name.".to_owned(),
+            )
         })?,
     };
     if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
         return Err(GitError::InvalidRequest(format!(
-            "'{name}' is not a valid directory name"
+            "'{name}' cannot be the name of a folder."
         )));
     }
     let target: PathBuf = parent.join(&name);
     if target.exists() && std::fs::read_dir(&target)?.next().is_some() {
-        return Err(GitError::InvalidRequest(format!(
-            "'{}' already exists and is not empty",
+        return Err(GitError::AlreadyExists(format!(
+            "'{}' is already there and is not empty.",
             target.display()
         )));
     }

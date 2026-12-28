@@ -1,103 +1,135 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
+import { Check, Search } from "lucide-react";
 import { Button } from "../../components/Button";
-import { ErrorNotice } from "../../components/ErrorNotice";
-import { ipc, type IpcError } from "../../services/ipc";
+import { FIELD, Input } from "../../components/Input";
 import { useGithubStatus } from "../../services/github";
+import { ipc, type IpcError } from "../../services/ipc";
 import type { GithubRepository } from "../../services/types";
+import { useUi } from "../../stores/ui";
 
 /** Repositories per page of the backend's GitHub listing. */
-const GITHUB_PAGE_SIZE = 100;
+const PAGE_SIZE = 100;
 
 /** Case-insensitive match on the owner/name and description. */
 export function filterGithubRepositories(repositories: readonly GithubRepository[], query: string): GithubRepository[] {
   const needle: string = query.trim().toLowerCase();
   if (needle === "") return [...repositories];
-  return repositories.filter(
-    (repository) =>
-      repository.fullName.toLowerCase().includes(needle) || (repository.description ?? "").toLowerCase().includes(needle),
-  );
+  return repositories.filter(({ fullName, description }) => fullName.toLowerCase().includes(needle) || (description ?? "").toLowerCase().includes(needle));
 }
 
-/**
- * Pick one of the signed-in account's repositories to clone. Shows nothing
- * when GitHub sign-in is unavailable or the person is signed out.
- */
-export function GithubRepositoryPicker({ onPick }: { onPick: (cloneUrl: string, name: string) => void }) {
+interface GithubRepositoryPickerProps {
+  chosen: GithubRepository | null;
+  onChoose: (repository: GithubRepository) => void;
+  /** The field to type in. */
+  field: RefObject<HTMLInputElement | null>;
+}
+
+/** The repositories of the connected GitHub account, one of which can be chosen. */
+export function GithubRepositoryPicker({ chosen, onChoose, field }: GithubRepositoryPickerProps) {
   const status = useGithubStatus();
-  const [open, setOpen] = useState<boolean>(false);
   const [query, setQuery] = useState<string>("");
-  const signedIn: boolean = status.data?.account != null;
-  const repositories = useInfiniteQuery<GithubRepository[], IpcError, { pages: GithubRepository[][] }, string[], number>({
+  const connected: boolean = status.data?.account != null;
+  const repositories = useInfiniteQuery<GithubRepository[], IpcError, GithubRepository[], string[], number>({
     queryKey: ["github-repositories"],
-    queryFn: ({ pageParam }: { pageParam: number }): Promise<GithubRepository[]> => ipc.githubListRepositories(pageParam),
+    queryFn: ({ pageParam }) => ipc.githubListRepositories(pageParam),
     initialPageParam: 1,
-    // GitHub returns up to GITHUB_PAGE_SIZE per page; a full page may have more after it.
-    getNextPageParam: (lastPage: GithubRepository[], pages: GithubRepository[][]) =>
-      lastPage.length >= GITHUB_PAGE_SIZE ? pages.length + 1 : undefined,
-    enabled: open && signedIn,
+    // A full page may have more after it.
+    getNextPageParam: (last, pages) => (last.length >= PAGE_SIZE ? pages.length + 1 : undefined),
+    select: (data) => data.pages.flat(),
+    enabled: connected,
     staleTime: 60_000,
     retry: false,
   });
-  const loaded: GithubRepository[] = useMemo(() => repositories.data?.pages.flat() ?? [], [repositories.data]);
-  const shown: GithubRepository[] = useMemo(() => filterGithubRepositories(loaded, query), [loaded, query]);
+  const shown: GithubRepository[] = useMemo(() => filterGithubRepositories(repositories.data ?? [], query), [repositories.data, query]);
 
-  if (!signedIn) return null;
-  if (!open) {
+  if (status.isPending) {
     return (
-      <Button onClick={() => setOpen(true)} className="self-start">
-        Choose from GitHub…
-      </Button>
+      <Frame>
+        <p className="rg-late text-fg-muted">Asking GitHub…</p>
+      </Frame>
     );
   }
+  if (!connected) return <ConnectFirst />;
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Enter" || shown[0] === undefined || (chosen !== null && shown.includes(chosen))) return;
+    // The first Enter takes the best match, the next one clones it.
+    event.preventDefault();
+    onChoose(shown[0]);
+  };
   return (
     <div className="space-y-2">
-      <label className="block">
-        <span className="rg-label">your repositories</span>
-        <input
-          autoFocus
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search by name or description"
-          className="mt-1 h-8 w-full border-b border-border bg-transparent text-sm outline-none focus:border-accent"
-        />
-      </label>
-      {repositories.isPending && <p className="text-sm text-fg-muted">Loading your repositories…</p>}
-      {repositories.isError && <ErrorNotice title="Could not list GitHub repositories" error={repositories.error} />}
-      {repositories.isSuccess && shown.length === 0 && <p className="text-sm text-fg-muted">No matching repositories.</p>}
-      <ul className="max-h-56 divide-y divide-divider overflow-y-auto">
-        {shown.map((repository) => (
-          <li key={repository.fullName}>
-            <button
-              type="button"
-              onClick={() => {
-                onPick(repository.cloneUrl, repository.fullName.split("/").pop() ?? repository.fullName);
-                setOpen(false);
-              }}
-              className="flex w-full flex-col items-start gap-0.5 px-1 py-1.5 text-left hover:bg-hover"
-            >
-              <span className="font-mono text-sm">
-                {repository.fullName}
-                {repository.private && <span className="ml-2 text-xs text-fg-muted">private</span>}
-              </span>
-              {repository.description !== null && repository.description !== "" && (
-                <span className="text-xs text-fg-muted">{repository.description}</span>
-              )}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <div className="flex items-center gap-2">
-        {repositories.hasNextPage && (
-          <Button variant="secondary" disabled={repositories.isFetchingNextPage} onClick={() => void repositories.fetchNextPage()}>
-            {repositories.isFetchingNextPage ? "Loading…" : `Load more (${loaded.length} shown)`}
+      <Input
+        ref={field}
+        type="search"
+        aria-label="Find one of your GitHub repositories"
+        placeholder="Name or description"
+        icon={<Search aria-hidden className="size-4" />}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+      {repositories.isPending ? (
+        <Frame>
+          <p className="rg-late text-fg-muted">Loading your repositories…</p>
+        </Frame>
+      ) : repositories.isError ? (
+        <Frame>
+          <p role="alert">GitHub did not list your repositories: {repositories.error.message}</p>
+          <Button className="mt-3" onClick={() => void repositories.refetch()}>
+            Try again
           </Button>
-        )}
-        <Button variant="ghost" onClick={() => setOpen(false)}>
-          Close list
-        </Button>
-      </div>
+        </Frame>
+      ) : (
+        <div role="radiogroup" aria-label="Your GitHub repositories" className={`h-60 overflow-y-auto p-1 ${FIELD}`}>
+          {shown.map((repository) => (
+            <Row key={repository.fullName} repository={repository} chosen={repository.fullName === chosen?.fullName} onChoose={onChoose} />
+          ))}
+          {shown.length === 0 && <p className="px-2.5 py-2 text-fg-muted">{query.trim() === "" ? "This account has no repositories yet." : `Nothing here matches “${query.trim()}”.`}</p>}
+          {repositories.hasNextPage && (
+            <Button variant="text" disabled={repositories.isFetchingNextPage} onClick={() => void repositories.fetchNextPage()} className="mx-0.5">
+              {repositories.isFetchingNextPage ? "Loading…" : `Load more than these ${(repositories.data?.length ?? 0).toLocaleString("en")}`}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
+
+function Row({ repository, chosen, onChoose }: { repository: GithubRepository; chosen: boolean; onChoose: (repository: GithubRepository) => void }) {
+  const at: number = repository.fullName.indexOf("/") + 1;
+  return (
+    <label className={`relative flex min-h-8 items-center gap-2.5 rounded-lg px-2.5 has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-focus ${chosen ? "bg-selection" : "hover:bg-hover"}`}>
+      <input type="radio" name="github-repository" checked={chosen} onChange={() => onChoose(repository)} className="sr-only" />
+      <span className="min-w-0 flex-1 py-1">
+        <span className="block truncate">
+          <span className="text-fg-muted">{repository.fullName.slice(0, at)}</span>
+          <span className="font-semibold">{repository.fullName.slice(at)}</span>
+          {repository.private && <span className="ml-2 text-sm text-fg-muted">private</span>}
+        </span>
+        {repository.description !== null && repository.description !== "" && <span className="block truncate text-sm text-fg-muted">{repository.description}</span>}
+      </span>
+      {chosen && <Check aria-hidden className="size-4 shrink-0 text-fg-secondary" />}
+    </label>
+  );
+}
+
+function ConnectFirst() {
+  const connect = (): void => {
+    const { setForm, setSheet } = useUi.getState();
+    setForm(null);
+    setSheet("settings");
+  };
+  return (
+    <Frame>
+      <p className="text-fg-secondary">Connect your GitHub account, and all your repositories are listed here. Cloning from an address works without it.</p>
+      <Button className="mt-3" onClick={connect}>
+        Connect GitHub…
+      </Button>
+    </Frame>
+  );
+}
+
+const Frame = ({ children }: { children: ReactNode }) => <div className="rounded-lg bg-fill px-4 py-3.5">{children}</div>;

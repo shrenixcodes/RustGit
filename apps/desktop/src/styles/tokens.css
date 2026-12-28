@@ -1,203 +1,332 @@
 /*
  * RustGit design tokens.
  *
- * Dark mode: Dusty purple, Charcoal, Gold.
- * Light mode: Bottle green, Bone, Vermilion.
+ * The window is a device: a plate with a dark display, keys that are pressed,
+ * and a sheet of paper with the lines of the history on it. The light theme is
+ * the device in pale grey, the dark one the same device in anthracite. The
+ * display is dark in both.
  *
  * Contrast is enforced by src/styles/tokens.test.ts, which parses this file:
- * text tokens >= 4.5:1 and graphical/control tokens >= 3:1 on every surface
- * of every theme block below.
+ * text >= 4.5:1 on every surface, also hovered and selected, code >= 4.5:1 on
+ * every diff background, lines and controls >= 3:1.
  */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Charcoal surfaces. */
-  --rg-bg: #121316;
-  --rg-canvas: #16181d;
-  --rg-sidebar: #121316;
-  --rg-surface: #1b1e24;
-  --rg-elevated: #232730;
+  /* Surfaces: the plate, the paper, the page with code on it, and what floats above. */
+  --rg-bg: #191c1c;
+  --rg-surface: #242828;
+  --rg-canvas: #1c2020;
+  --rg-elevated: #2f3535;
 
-  --rg-border: #2f3440;
-  --rg-divider: #252932;
-  --rg-border-control: #838c9d;
+  --rg-border: #444c4c;
+  --rg-divider: #323838;
+  --rg-border-control: #87908a;
+  --rg-scroll: #7f8882;
 
-  --rg-text: #f0edf5;
-  --rg-text-secondary: #c6c2cf;
-  --rg-text-muted: #9690a2;
+  --rg-text: #f1f3ee;
+  --rg-text-secondary: #ced3cd;
+  --rg-text-muted: #b0b8b2;
+  /* Words that do something when clicked. */
+  --rg-action: #f1f3ee;
 
-  /* Dusty purple primary accent. */
-  --rg-accent: #baa5d8;
-  --rg-accent-strong: #d4c5eb;
-  --rg-accent-contrast: #14121a;
-  --rg-indigo: #9088cc;
-  --rg-indigo-text: #aca4e2;
-  --rg-lavender: #cfc6eb;
-  --rg-violet: #a788e0;
+  /* The one filled colour: the key for the next commit, the one step that helps now, and where you are. */
+  --rg-accent: #ff6a2b;
+  --rg-accent-strong: #ff7d45;
+  --rg-accent-edge: #8f300a;
+  --rg-accent-contrast: #1a0d06;
+  --rg-accent-sub: #42190a;
+  /* Around what has the keyboard. */
+  --rg-focus: #8fd3e8;
+  /* Boxes that are ticked. */
+  --rg-tick: #f1f3ee;
+  --rg-tick-contrast: #1a1c1b;
 
-  /* Gold focal accent and status. */
-  --rg-amber: #e6bd67;
-  --rg-yellow: #eed078;
-  --rg-warning: #e6bd67;
+  --rg-success: #7ddcab;
+  --rg-warning: #f0c060;
+  --rg-danger: #ffa699;
+  --rg-danger-edge: #9a4238;
+  --rg-danger-contrast: #330b04;
+  --rg-info: #93c2ff;
 
-  /* Semantic & graphics tokens. */
-  --rg-moss: #5ea880;
-  --rg-clay: #d67a63;
-  --rg-clay-text: #e59582;
-  --rg-success: #65c48b;
-  --rg-danger: #eb7f7a;
-  --rg-info: #9aa7f0;
+  --rg-hover: rgb(235 245 240 / 0.05);
+  --rg-selection: rgb(235 245 240 / 0.1);
+  --rg-selection-strong: rgb(143 211 232 / 0.32);
+  --rg-fill: rgb(235 245 240 / 0.08);
+  --rg-fill-strong: rgb(235 245 240 / 0.14);
+  --rg-overlay: rgb(6 8 8 / 0.6);
+  --rg-shadow-popover: 0 14px 34px -8px rgb(0 0 0 / 0.6), 0 3px 10px rgb(0 0 0 / 0.3);
 
-  --rg-selection: rgb(186 165 216 / 0.14);
-  --rg-selection-strong: rgb(186 165 216 / 0.24);
-  --rg-hover: rgb(240 237 245 / 0.05);
-  --rg-glow: 0 0 0 1px rgb(186 165 216 / 0.45);
-  --rg-canvas-line: rgb(240 237 245 / 0.03);
-  --rg-overlay: rgb(8 9 12 / 0.72);
-  --rg-shadow-popover: 0 16px 40px -4px rgb(0 0 0 / 0.6), 0 6px 16px -2px rgb(0 0 0 / 0.35);
-  --rg-shadow-subtle: 0 1px 3px rgb(0 0 0 / 0.25);
+  /* Keys: a face, the edge below it, and a fine line around. */
+  --rg-key: #3c4343;
+  --rg-key-hover: #454d4d;
+  --rg-key-edge: #0f1212;
+  --rg-key-line: #4b5353;
+  --rg-key-text: #f1f3ee;
+  --rg-key-sub: #bcc3bd;
+  /* The key that only looks, and changes nothing. */
+  --rg-key-dark: #2a2f2f;
+  --rg-key-dark-hover: #343a3a;
+  --rg-key-dark-edge: #0f1212;
+  --rg-key-dark-line: #3a4141;
+  --rg-key-dark-text: #f1f3ee;
+  --rg-key-dark-sub: #aeb6b0;
+  --rg-led-off: #5b6464;
+  --rg-led-dark-off: #525a5a;
 
-  --rg-diff-add-bg: rgb(101 196 139 / 0.12);
-  --rg-diff-add-marker: rgb(101 196 139 / 0.3);
-  --rg-diff-del-bg: rgb(235 127 122 / 0.12);
-  --rg-diff-del-marker: rgb(235 127 122 / 0.3);
+  /* The display. */
+  --rg-screen: #070909;
+  --rg-screen-ring: #3a4141;
+  --rg-screen-low: #0f1212;
+  --rg-screen-hover: #1b2124;
+  --rg-screen-text: #a9bcc4;
+  --rg-screen-strong: #f3f7f4;
+  --rg-screen-pull: #ffc24a;
+  --rg-screen-push: #8fd3e8;
+  --rg-screen-now: #ff8a4c;
+  --rg-screen-good: #7ddcab;
+  --rg-screen-bad: #ff9c8a;
+  --rg-screen-off: #1b2123;
 
-  /* Lineage lanes: lane 0 is the current branch's first-parent line. Clay
-   * and red come last so side branches rarely share HEAD's clay marker. */
-  --rg-lane-0: #baa5d8;
-  --rg-lane-1: #e6bd67;
-  --rg-lane-2: #65c48b;
-  --rg-lane-3: #8bbaf5;
-  --rg-lane-4: #df92c9;
-  --rg-lane-5: #eb7f7a;
+  /* Diffs. "word" marks what changed inside a line. */
+  --rg-diff-add-bg: #17352a;
+  --rg-diff-add-word: #1f4f39;
+  --rg-diff-add-ink: #7ddcab;
+  --rg-diff-del-bg: #3d2422;
+  --rg-diff-del-word: #6d3330;
+  --rg-diff-del-ink: #ffa699;
+  /* The same as small squares: how much of a file is new. */
+  --rg-diff-add-mark: #45bd87;
+  --rg-diff-del-mark: #ff7d66;
+
+  /* The two sides of a conflict. Neither is green or red: both are right. */
+  --rg-ours: #f1f3ee;
+  --rg-ours-bg: #2f3534;
+  --rg-ours-word: #424947;
+  --rg-theirs: #d3aefb;
+  --rg-theirs-bg: #322a3f;
+  --rg-theirs-word: #4a3b61;
+
+  --rg-code-keyword: #ffa07a;
+  --rg-code-string: #8edcae;
+  --rg-code-comment: #b2bab4;
+  --rg-code-function: #93c2ff;
+  --rg-code-number: #f0c060;
+  --rg-code-operator: #c0c7c1;
+
+  /* Lines of the history. Lane 0 is the one of the current branch. Neighbours
+   * stay distinguishable with every common kind of colour blindness. */
+  --rg-lane-0: #f1f3ee;
+  --rg-lane-1: #f0b429;
+  --rg-lane-2: #45bd87;
+  --rg-lane-3: #6ea8ff;
+  --rg-lane-4: #ff7d66;
+  --rg-lane-5: #c58af0;
+  /* The way to the commit that is not made yet. */
+  --rg-next: #8b948e;
+  /* Names of branches are written on a label in the colour of their line. */
+  --rg-ref-0: #f1f3ee;
+  --rg-ref-1: #f0b429;
+  --rg-ref-2: #45bd87;
+  --rg-ref-3: #6ea8ff;
+  --rg-ref-4: #ff7d66;
+  --rg-ref-5: #c58af0;
+  --rg-ref-ink-0: #1a1c1b;
+  --rg-ref-ink-1: #241900;
+  --rg-ref-ink-2: #04231a;
+  --rg-ref-ink-3: #071a38;
+  --rg-ref-ink-4: #330b04;
+  --rg-ref-ink-5: #240b38;
 }
 
-/* Deep workspace: darker charcoal surfaces for history and investigation. */
+/* Deep workspace: the same device with the light down, for long sessions in the history. */
 :root[data-theme="dark"][data-workspace="deep"] {
-  --rg-bg: #0b0c0e;
-  --rg-canvas: #0f1013;
-  --rg-sidebar: #0b0c0e;
-  --rg-surface: #14161a;
-  --rg-elevated: #1a1d23;
-  --rg-border: #252932;
-  --rg-divider: #1c1f26;
-  --rg-border-control: #838c9d;
-  --rg-text: #f0edf5;
-  --rg-text-secondary: #c6c2cf;
-  --rg-text-muted: #9690a2;
-  --rg-accent: #baa5d8;
-  --rg-accent-strong: #d4c5eb;
-  --rg-moss: #5ea880;
-  --rg-clay: #d67a63;
-  --rg-clay-text: #e59582;
-  --rg-indigo: #9088cc;
-  --rg-indigo-text: #aca4e2;
-  --rg-lavender: #cfc6eb;
-  --rg-violet: #a788e0;
-  --rg-amber: #e6bd67;
-  --rg-yellow: #eed078;
-  --rg-success: #65c48b;
-  --rg-warning: #e6bd67;
-  --rg-danger: #eb7f7a;
-  --rg-info: #9aa7f0;
-  --rg-lane-0: #baa5d8;
-  --rg-lane-1: #e6bd67;
-  --rg-lane-2: #65c48b;
-  --rg-lane-3: #8bbaf5;
-  --rg-lane-4: #df92c9;
-  --rg-lane-5: #eb7f7a;
+  --rg-bg: #0f1111;
+  --rg-surface: #191c1c;
+  --rg-canvas: #131616;
+  --rg-elevated: #272c2c;
+  --rg-border: #3a4141;
+  --rg-divider: #282d2d;
+  --rg-border-control: #7f8882;
+  --rg-scroll: #757e78;
+  --rg-key: #303636;
+  --rg-key-hover: #3a4141;
+  --rg-key-edge: #070909;
+  --rg-key-line: #3f4747;
+  --rg-key-dark: #202424;
+  --rg-key-dark-hover: #2a2f2f;
+  --rg-key-dark-edge: #070909;
+  --rg-key-dark-line: #323838;
+  --rg-screen-ring: #2f3535;
+  --rg-screen-low: #070909;
+  --rg-diff-add-bg: #122a21;
+  --rg-diff-add-word: #1d4b37;
+  --rg-diff-del-bg: #331d1b;
+  --rg-diff-del-word: #5e2b28;
+  --rg-ours-bg: #262b2a;
+  --rg-ours-word: #3c4341;
+  --rg-theirs-bg: #2a2336;
+  --rg-theirs-word: #413455;
+  --rg-next: #858e88;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* Bone surfaces. */
-  --rg-bg: #f5f2ea;
-  --rg-canvas: #ece7dc;
-  --rg-sidebar: #ece7dc;
-  --rg-surface: #fbf9f4;
+  --rg-bg: #dcddd8;
+  --rg-surface: #f3f4f0;
+  --rg-canvas: #fdfdfb;
   --rg-elevated: #ffffff;
 
-  --rg-border: #dcd6c8;
-  --rg-divider: #e6e1d4;
-  --rg-border-control: #76746b;
+  --rg-border: #c3c5bf;
+  --rg-divider: #e0e2db;
+  --rg-border-control: #767b75;
+  --rg-scroll: #767b75;
 
-  --rg-text: #1d201c;
-  --rg-text-secondary: #484c45;
-  --rg-text-muted: #62665e;
+  --rg-text: #1a1c1b;
+  --rg-text-secondary: #3e4440;
+  --rg-text-muted: #50564f;
+  --rg-action: #1a1c1b;
 
-  /* Bottle green primary accent. */
-  --rg-accent: #2c593f;
-  --rg-accent-strong: #1f432d;
-  --rg-accent-contrast: #fbf9f4;
-  --rg-moss: #3d6e50;
-  --rg-success: #2c6e3b;
+  --rg-accent: #ff6a2b;
+  --rg-accent-strong: #ff7d45;
+  --rg-accent-edge: #b8400f;
+  --rg-accent-contrast: #1a0d06;
+  --rg-accent-sub: #42190a;
+  --rg-focus: #1f5bd0;
+  --rg-tick: #1a1c1b;
+  --rg-tick-contrast: #ffffff;
 
-  /* Vermilion accents. */
-  --rg-clay: #b8432a;
-  --rg-clay-text: #ad3d26;
-  --rg-danger: #b3382c;
+  --rg-success: #146045;
+  --rg-warning: #6f4a00;
+  --rg-danger: #a0271d;
+  --rg-danger-edge: #6d1710;
+  --rg-danger-contrast: #ffffff;
+  --rg-info: #1a4eb4;
 
-  --rg-indigo: #4a4d7a;
-  --rg-indigo-text: #4a4d7a;
-  --rg-lavender: #4a4d7a;
-  --rg-violet: #52477c;
-  --rg-amber: #8a5814;
-  --rg-yellow: #805210;
-  --rg-warning: #805210;
-  --rg-info: #355375;
+  --rg-hover: rgb(26 28 27 / 0.05);
+  --rg-selection: rgb(26 28 27 / 0.09);
+  --rg-selection-strong: rgb(31 91 208 / 0.22);
+  --rg-fill: rgb(26 28 27 / 0.07);
+  --rg-fill-strong: rgb(26 28 27 / 0.13);
+  --rg-overlay: rgb(26 28 27 / 0.36);
+  --rg-shadow-popover: 0 14px 34px -10px rgb(26 28 27 / 0.32), 0 2px 8px rgb(26 28 27 / 0.12);
 
-  --rg-selection: rgb(44 89 63 / 0.1);
-  --rg-selection-strong: rgb(44 89 63 / 0.18);
-  --rg-hover: rgb(29 32 28 / 0.045);
-  --rg-glow: 0 0 0 1px rgb(44 89 63 / 0.45);
-  --rg-canvas-line: rgb(29 32 28 / 0.045);
-  --rg-overlay: rgb(29 32 28 / 0.32);
-  --rg-shadow-popover: 0 8px 24px rgb(29 32 28 / 0.14);
+  --rg-key: #f8f9f6;
+  --rg-key-hover: #ffffff;
+  --rg-key-edge: #b3b6ae;
+  --rg-key-line: #c3c5bf;
+  --rg-key-text: #1a1c1b;
+  --rg-key-sub: #50564f;
+  --rg-key-dark: #3b4140;
+  --rg-key-dark-hover: #474e4d;
+  --rg-key-dark-edge: #1f2423;
+  --rg-key-dark-line: #1f2423;
+  --rg-key-dark-text: #ffffff;
+  --rg-key-dark-sub: #c5cbc7;
+  --rg-led-off: #c9ccc5;
+  --rg-led-dark-off: #6d7573;
 
-  --rg-diff-add-bg: rgb(44 110 59 / 0.08);
-  --rg-diff-add-marker: rgb(44 110 59 / 0.22);
-  --rg-diff-del-bg: rgb(179 56 44 / 0.08);
-  --rg-diff-del-marker: rgb(179 56 44 / 0.22);
+  --rg-screen: #101416;
+  --rg-screen-ring: #c3c5bf;
+  --rg-screen-low: #f1f2ee;
+  --rg-screen-hover: #1f2629;
+  --rg-screen-text: #a9bcc4;
+  --rg-screen-strong: #f3f7f4;
+  --rg-screen-pull: #ffc24a;
+  --rg-screen-push: #8fd3e8;
+  --rg-screen-now: #ff8a4c;
+  --rg-screen-good: #7ddcab;
+  --rg-screen-bad: #ff9c8a;
+  --rg-screen-off: #23292c;
 
-  --rg-lane-0: #2c593f;
-  --rg-lane-1: #4a4d7a;
-  --rg-lane-2: #8a5814;
-  --rg-lane-3: #355375;
-  --rg-lane-4: #6d4263;
-  --rg-lane-5: #b8432a;
+  --rg-diff-add-bg: #e4f5ea;
+  --rg-diff-add-word: #b4e5c6;
+  --rg-diff-add-ink: #166c40;
+  --rg-diff-del-bg: #fdeae7;
+  --rg-diff-del-word: #f8c6bf;
+  --rg-diff-del-ink: #b03026;
+  --rg-diff-add-mark: #2a9a64;
+  --rg-diff-del-mark: #d9483b;
+
+  --rg-ours: #1a1c1b;
+  --rg-ours-bg: #e8eae4;
+  --rg-ours-word: #d3d7cd;
+  --rg-theirs: #6f32a3;
+  --rg-theirs-bg: #f1e8f8;
+  --rg-theirs-word: #dfcbf0;
+
+  --rg-code-keyword: #96300f;
+  --rg-code-string: #145c37;
+  --rg-code-comment: #505750;
+  --rg-code-function: #1a4db4;
+  --rg-code-number: #6f4a00;
+  --rg-code-operator: #4a504b;
+
+  --rg-lane-0: #1f2423;
+  --rg-lane-1: #ba8100;
+  --rg-lane-2: #1f8a66;
+  --rg-lane-3: #2f6fed;
+  --rg-lane-4: #cf3f2c;
+  --rg-lane-5: #8e4ec6;
+  --rg-next: #6f756f;
+  --rg-ref-0: #1f2423;
+  --rg-ref-1: #e0a11b;
+  --rg-ref-2: #1b7455;
+  --rg-ref-3: #2259c9;
+  --rg-ref-4: #b93228;
+  --rg-ref-5: #7a3fb3;
+  --rg-ref-ink-0: #ffffff;
+  --rg-ref-ink-1: #241900;
+  --rg-ref-ink-2: #ffffff;
+  --rg-ref-ink-3: #ffffff;
+  --rg-ref-ink-4: #ffffff;
+  --rg-ref-ink-5: #ffffff;
 }
 
-/* Workspace personalities (spacing). Quiet is the default. */
+/* Sizes. Quiet is the default. */
 :root {
-  --rg-row: 32px; /* rowHeightFor("quiet") in stores/preferences.ts */
+  --rg-row: 34px; /* rowHeightFor("quiet") in stores/preferences.ts */
+  --rg-line: 24px; /* lineHeightFor("quiet") */
   --rg-control: 30px;
-  --rg-header: 52px;
-  --rg-shelf: 26px;
-  --rg-gutter: 16px;
+  /* The index of the files, and their diffs beside it. */
+  --rg-index: clamp(224px, 24%, 340px) minmax(0, 1fr);
+
+  --rg-text-xs: 12px;
+  --rg-text-sm: 13px;
+  --rg-text-base: 14px;
+  --rg-text-lg: 15px;
+  --rg-text-code: 14px;
+  --rg-text-next: 16px;
+  --rg-text-headline: 46px;
+
+  /*
+   * Letters of the display. A letter is drawn on a grid of 38 units in a font
+   * of 1000 per em, so only at these sizes every dot is one pixel of the
+   * screen, or two. styles/pixels.ts sets them for screens that are scaled.
+   */
+  --rg-pixel: 26.3158px;
+  --rg-pixel-large: 52.6316px;
 
   /* Motion. Durations and easings are shared across every transition so the
-   * app moves at one rhythm; swap in reduced-motion via the media query in
-   * index.css, which overrides transition-duration on everything. */
+   * app moves at one rhythm; index.css turns motion off when asked to. */
   --rg-duration-fast: 120ms;
   --rg-duration-base: 180ms;
-  --rg-duration-slow: 260ms;
   --rg-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --rg-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-
-  /* Elevation scale. subtle < raised < popover < overlay. */
-  --rg-shadow-raised: 0 2px 6px rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.12);
-}
-
-:root[data-theme="light"] {
-  --rg-shadow-raised: 0 2px 6px rgb(36 38 31 / 0.08), 0 1px 2px rgb(36 38 31 / 0.06);
 }
 
 :root[data-workspace="deep"] {
-  --rg-row: 26px; /* rowHeightFor("deep") */
+  --rg-row: 28px; /* rowHeightFor("deep") */
+  --rg-line: 20px; /* lineHeightFor("deep") */
   --rg-control: 26px;
-  --rg-header: 44px;
-  --rg-gutter: 12px;
+
+  --rg-text-sm: 12px;
+  --rg-text-base: 13px;
+  --rg-text-lg: 14px;
+  --rg-text-code: 12.5px;
+  --rg-text-next: 14px;
+  --rg-text-headline: 32px;
 }

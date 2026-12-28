@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_CAPACITY, runningCount, useActivity } from "./activity";
+import { ACTIVITY_CAPACITY, useActivity } from "./activity";
 
 beforeEach(() => {
   useActivity.setState({ operations: [], unseenFailures: 0 });
@@ -8,7 +8,7 @@ beforeEach(() => {
 describe("activity store", () => {
   it("records start and success with real timestamps", () => {
     useActivity.getState().started(1, "Open repository", 4, 1000);
-    expect(runningCount(useActivity.getState().operations)).toBe(1);
+    expect(useActivity.getState().operations).toMatchObject([{ outcome: "running", startedAt: 1000, finishedAt: null }]);
     useActivity.getState().finished(1, null, 1250);
     const [record] = useActivity.getState().operations;
     expect(record).toMatchObject({ outcome: "succeeded", startedAt: 1000, finishedAt: 1250, repositoryId: 4 });
@@ -42,10 +42,22 @@ describe("activity store", () => {
   it("keeps at most the configured number of records, newest first", () => {
     for (let id = 0; id < ACTIVITY_CAPACITY + 5; id += 1) {
       useActivity.getState().started(id, `op ${id}`, null);
+      useActivity.getState().finished(id, null);
     }
     const { operations } = useActivity.getState();
     expect(operations).toHaveLength(ACTIVITY_CAPACITY);
     expect(operations[0]?.label).toBe(`op ${ACTIVITY_CAPACITY + 4}`);
+  });
+
+  it("never drops one that still runs, so that its end finds it", () => {
+    useActivity.getState().started(-1, "Push main", 4);
+    for (let id = 0; id < ACTIVITY_CAPACITY + 5; id += 1) {
+      useActivity.getState().started(id, `op ${id}`, null);
+      useActivity.getState().finished(id, null);
+    }
+    expect(useActivity.getState().operations).toHaveLength(ACTIVITY_CAPACITY + 1);
+    useActivity.getState().finished(-1, null);
+    expect(useActivity.getState().operations.at(-1)).toMatchObject({ label: "Push main", outcome: "succeeded" });
   });
 
   it("clear keeps running operations", () => {

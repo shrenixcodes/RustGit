@@ -134,12 +134,55 @@ fn parse_track(track: &str) -> (Option<u32>, Option<u32>) {
     (Some(ahead), Some(behind))
 }
 
+/// The branch that is checked out; `None` when HEAD is detached. Git's own
+/// short form is "heads/v1" when there is a tag v1 as well.
+pub(crate) fn checked_out_branch(git: &GitExecutor, root: &Path) -> GitResult<Option<String>> {
+    let output: std::process::Output =
+        git.run_unchecked(root, ["symbolic-ref", "--quiet", "HEAD"], None)?;
+    let name: String = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok(output.status.success().then(|| {
+        name.strip_prefix("refs/heads/")
+            .map(str::to_owned)
+            .unwrap_or(name)
+    }))
+}
+
+/// What to call the branch that is meant by `name`: Git itself takes a tag or
+/// the stash first when they have the same name. The short name stays whenever
+/// it is clear, because Git puts it into the message of a merge.
+pub(crate) fn branch_first(git: &GitExecutor, root: &Path, name: &str) -> GitResult<String> {
+    let is_id: bool = name.len() >= 40 && name.bytes().all(|byte: u8| byte.is_ascii_hexdigit());
+    if is_id {
+        return Ok(name.to_owned());
+    }
+    let named = |below: &str| format!("refs/{below}{name}");
+    // Also lists what lies below such a name, so compare the whole of it.
+    let known: String = git.run_text(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname)",
+            &named(""),
+            &named("tags/"),
+            &named("heads/"),
+            &named("remotes/"),
+        ],
+    )?;
+    let is_there = |below: &str| known.lines().any(|line: &str| line == named(below));
+    if is_there("") || is_there("tags/") {
+        for below in ["heads/", "remotes/"] {
+            if is_there(below) {
+                return Ok(format!("{below}{name}"));
+            }
+        }
+    }
+    Ok(name.to_owned())
+}
+
 fn head_state(git: &GitExecutor, root: &Path) -> GitResult<HeadState> {
-    let symbolic: std::process::Output =
-        git.run_unchecked(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], None)?;
+    let branch: Option<String> = checked_out_branch(git, root)?;
     let born: bool = has_head(git, root)?;
-    if symbolic.status.success() {
-        let name: String = String::from_utf8_lossy(&symbolic.stdout).trim().to_owned();
+    if let Some(name) = branch {
         return Ok(if born {
             HeadState::Branch { name }
         } else {
@@ -169,10 +212,13 @@ fn ref_exists(git: &GitExecutor, root: &Path, full_name: &str) -> GitResult<bool
     Ok(output.status.success())
 }
 
-/// Turns Git's "would be overwritten" refusal into a typed error.
+/// Turns Git's refusal because of uncommitted changes into a typed error, with
+/// the files that it names.
 pub(crate) fn classify_overwrite(error: GitError) -> GitError {
     match error {
-        GitError::CommandFailed { ref stderr, .. } if stderr.contains("would be overwritten") => {
+        GitError::CommandFailed { ref stderr, .. }
+            if stderr.contains("would be overwritten") || stderr.contains("cannot rebase: ") =>
+        {
             let paths: Vec<String> = stderr
                 .lines()
                 .filter(|line: &&str| line.starts_with('\t'))
@@ -257,7 +303,7 @@ pub fn checkout_branch(
         ]
     } else {
         return Err(GitError::InvalidRequest(format!(
-            "no branch named '{name}'"
+            "There is no branch '{name}'."
         )));
     };
     git.run(root, &args, None).map_err(classify_overwrite)?;

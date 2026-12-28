@@ -69,7 +69,7 @@ pub fn open_github_page(url: String) -> CommandResult<()> {
     if !safe {
         return Err(CommandError::new(
             ErrorKind::InvalidRequest,
-            "only github.com pages can be opened",
+            "Only pages of github.com can be opened.",
         ));
     }
     #[cfg(target_os = "windows")]
@@ -96,7 +96,7 @@ pub fn open_github_page(url: String) -> CommandResult<()> {
         .map_err(|error: std::io::Error| {
             CommandError::new(
                 ErrorKind::Internal,
-                format!("could not open the browser: {error}"),
+                format!("The browser did not open: {error}"),
             )
         })
 }
@@ -116,7 +116,7 @@ pub async fn install_update(
     {
         return Err(CommandError::new(
             ErrorKind::OperationInProgress,
-            "an update is already being installed",
+            "An update is already being installed.",
         ));
     }
     let http = Arc::clone(&state.github.http);

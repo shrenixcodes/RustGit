@@ -1,5 +1,6 @@
 //! Stash entries, identified by commit id rather than the shifting `stash@{n}`.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -8,6 +9,7 @@ use crate::diff::FileDiff;
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
 use crate::history::{tree_file_diff, validate_revision};
+use crate::index::ensure_nothing_in_the_way;
 use crate::integrate::{IntegrationOutcome, IntegrationResult};
 use crate::refs::classify_overwrite;
 use crate::status::{ChangeKind, FileStatus, StatusSnapshot, read_status};
@@ -81,6 +83,18 @@ pub fn create_stash(
     message: Option<&str>,
     include_untracked: bool,
 ) -> GitResult<StatusSnapshot> {
+    // A stash brings back every deleted file, and the old name of a moved one.
+    // With new files it would keep what is in the way, but could not be applied.
+    let changes: StatusSnapshot = read_status(git, root)?;
+    let deleted = changes.files.iter().filter_map(|file: &FileStatus| {
+        if file.staged == Some(ChangeKind::Renamed) {
+            return file.original_path.as_deref().map(Path::new);
+        }
+        [file.staged, file.unstaged]
+            .contains(&Some(ChangeKind::Deleted))
+            .then_some(Path::new(&file.path))
+    });
+    ensure_nothing_in_the_way(root, deleted, &HashSet::new())?;
     let before: usize = list_stashes(git, root)?.len();
     let mut args: Vec<&str> = vec!["stash", "push"];
     if include_untracked {
@@ -92,14 +106,16 @@ pub fn create_stash(
     git.run(root, args, None)?;
     if list_stashes(git, root)?.len() == before {
         return Err(GitError::InvalidRequest(
-            "there are no local changes to stash".to_owned(),
+            "There are no changes to stash.".to_owned(),
         ));
     }
     read_status(git, root)
 }
 
-/// Applies (or pops) a stash. Conflicts are an outcome; a popped stash is
-/// kept by Git when its application conflicts.
+/// Applies (or pops) a stash, with what was staged in it staged again.
+/// Conflicts are an outcome; a popped stash is kept by Git when its application
+/// conflicts. It is also kept, with a `reason`, when what was staged in it finds
+/// no place: that can be a version which is in no file.
 pub fn apply_stash(
     git: &GitExecutor,
     root: &Path,
@@ -107,9 +123,38 @@ pub fn apply_stash(
     pop: bool,
 ) -> GitResult<IntegrationResult> {
     let reference: String = stash_ref(git, root, oid)?;
-    let command: &str = if pop { "pop" } else { "apply" };
-    let output: std::process::Output =
-        git.run_unchecked(root, ["stash", command, &reference], None)?;
+    let mut command: &str = if pop { "pop" } else { "apply" };
+    let run = |command: &str, option: Option<&str>| {
+        let args = ["stash", command]
+            .into_iter()
+            .chain(option)
+            .chain([reference.as_str()]);
+        git.run_unchecked(root, args, None)
+    };
+    let mut done: Option<std::process::Output> = None;
+    let mut reason: Option<String> = None;
+    if has_staged_part(git, root, oid)? {
+        // Git forgets what is staged now when it stops half way with --index.
+        let nothing_staged: bool = read_status(git, root)?
+            .files
+            .iter()
+            .all(|file: &FileStatus| file.staged.is_none());
+        if nothing_staged {
+            // Git says this before it changes anything.
+            let fits = |output: &std::process::Output| {
+                !String::from_utf8_lossy(&output.stderr).contains("Try without --index")
+            };
+            done = Some(run(command, Some("--index"))?).filter(fits);
+        }
+        if done.is_none() {
+            command = "apply";
+            reason = Some("What was staged in it is not staged again.".to_owned());
+        }
+    }
+    let output: std::process::Output = match done {
+        Some(output) => output,
+        None => run(command, None)?,
+    };
     let status: StatusSnapshot = read_status(git, root)?;
     let conflicted: Vec<String> = status
         .files
@@ -121,6 +166,7 @@ pub fn apply_stash(
         return Ok(IntegrationResult {
             outcome: IntegrationOutcome::Completed,
             conflicted,
+            reason,
             status,
         });
     }
@@ -128,6 +174,7 @@ pub fn apply_stash(
         return Ok(IntegrationResult {
             outcome: IntegrationOutcome::Conflicts,
             conflicted,
+            reason: None,
             status,
         });
     }
@@ -143,6 +190,20 @@ pub fn drop_stash(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<Vec<St
     let reference: String = stash_ref(git, root, oid)?;
     git.run(root, ["stash", "drop", &reference], None)?;
     list_stashes(git, root)
+}
+
+fn has_staged_part(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<bool> {
+    let output: std::process::Output = git.run_unchecked(
+        root,
+        [
+            "diff-tree",
+            "--quiet",
+            &format!("{oid}^1"),
+            &format!("{oid}^2"),
+        ],
+        None,
+    )?;
+    Ok(!output.status.success())
 }
 
 fn has_untracked_part(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<bool> {
@@ -231,7 +292,7 @@ pub fn stash_file_diff(
         .files
         .iter()
         .find(|file: &&StashFile| file.path == path)
-        .ok_or_else(|| GitError::InvalidRequest(format!("'{path}' is not part of the stash")))?;
+        .ok_or_else(|| GitError::InvalidRequest(format!("'{path}' is not in this stash.")))?;
     if file.untracked {
         tree_file_diff(
             git,

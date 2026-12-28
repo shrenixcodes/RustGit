@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use rustgit_core::askpass::{self, PromptHandler, is_secret_prompt};
 use rustgit_core::github::{KeychainStore, TokenStore, answer_for_prompt};
-use rustgit_core::{AskpassBroker, CredentialRequest, Database, PendingPrompts};
+use rustgit_core::{AskpassBroker, CredentialRequest, Database, PendingPrompts, ThemePreference};
 use rustgit_git_engine::GitExecutor;
 use rustgit_git_engine::redact::redact_credentials;
-use tauri::{Emitter, Manager};
+use tauri::window::Color;
+use tauri::{Emitter, Manager, Theme};
 use tracing_subscriber::EnvFilter;
 
 use crate::commands::github::GithubState;
@@ -21,6 +22,11 @@ const CREDENTIAL_EVENT: &str = "credential-requested";
 const CREDENTIAL_EXPIRED_EVENT: &str = "credential-expired";
 /// How long a credential prompt waits for the user before Git gives up.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// What the window shows until the page has been drawn: `--rg-bg` in
+/// `styles/tokens.css`, dark and light.
+const DARK_BACKGROUND: Color = Color(0x15, 0x1a, 0x2c, 0xff);
+const LIGHT_BACKGROUND: Color = Color(0xe6, 0xe9, 0xf2, 0xff);
 
 /// Builds and runs the RustGit desktop application.
 pub fn run() {
@@ -49,6 +55,11 @@ pub fn run() {
             let database_path: PathBuf = data_dir.join(DATABASE_FILE);
             tracing::debug!(path = %database_path.display(), "opening database");
             let database: Database = Database::open(&database_path)?;
+            let theme: Option<Theme> = match database.settings().map(|settings| settings.theme) {
+                Ok(ThemePreference::Dark) => Some(Theme::Dark),
+                Ok(ThemePreference::Light) => Some(Theme::Light),
+                Ok(ThemePreference::System) | Err(_) => None,
+            };
             let prompts: Arc<PendingPrompts> = Arc::new(PendingPrompts::default());
             let git: GitExecutor = GitExecutor::new(resolve_git());
             let store: Arc<dyn TokenStore> = Arc::new(KeychainStore);
@@ -71,7 +82,9 @@ pub fn run() {
             if let Some(window_config) = app.config().app.windows.first().cloned() {
                 #[allow(unused_mut)]
                 let mut builder =
-                    tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?;
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                        .theme(theme)
+                        .visible(false);
                 if let Some(ref custom_dir) = custom_data_dir {
                     builder = builder.data_directory(custom_dir.join("webview2"));
                 }
@@ -80,7 +93,15 @@ pub fn run() {
                     tracing::debug!(args = %args, "applying smoke browser arguments");
                     builder = builder.additional_browser_args(&args);
                 }
-                builder.build()?;
+                let window = builder.build()?;
+                // Only the window knows whether the system is dark now.
+                let dark: bool = window.theme().map_or(true, |theme| theme != Theme::Light);
+                window.set_background_color(Some(if dark {
+                    DARK_BACKGROUND
+                } else {
+                    LIGHT_BACKGROUND
+                }))?;
+                window.show()?;
             }
             Ok(())
         })
@@ -139,6 +160,7 @@ pub fn run() {
             commands::history::abort_operation,
             commands::history::conflict_versions,
             commands::history::resolve_conflict,
+            commands::history::reopen_conflict,
             commands::network::list_remotes,
             commands::network::add_remote,
             commands::network::set_remote_url,

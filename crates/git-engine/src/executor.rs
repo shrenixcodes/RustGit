@@ -17,6 +17,19 @@ use crate::redact::redact_credentials;
 /// Maximum number of command records kept in memory for the command inspector.
 const HISTORY_CAPACITY: usize = 200;
 
+/// Settings that change what Git prints. The parsers rely on Git's defaults,
+/// so a user's own configuration must not reach them.
+const OUTPUT_FORMAT: [&str; 8] = [
+    "core.quotepath=false",
+    "color.ui=false",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+    "diff.suppressBlankEmpty=false",
+    "log.showSignature=false",
+];
+
 /// A completed Git invocation, with credentials redacted, for display in the UI.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -330,8 +343,10 @@ impl GitExecutor {
         own_group: bool,
     ) -> GitResult<Child> {
         let mut command: Command = Command::new(&self.git_path);
+        for setting in OUTPUT_FORMAT {
+            command.args(["-c", setting]);
+        }
         command
-            .args(["-c", "core.quotepath=false", "-c", "color.ui=false"])
             .args(args)
             .current_dir(cwd)
             // Never block on an interactive credential prompt or terminal editor.
@@ -355,7 +370,10 @@ impl GitExecutor {
             new_process_group(&mut command);
         }
         command.spawn().map_err(|error: std::io::Error| {
-            if error.kind() == ErrorKind::NotFound {
+            if !cwd.is_dir() {
+                // Moved, renamed or on a disk that is gone. The system reports it like a missing Git.
+                GitError::InvalidPath(cwd.to_path_buf())
+            } else if error.kind() == ErrorKind::NotFound {
                 GitError::GitNotFound(self.git_path.clone())
             } else {
                 GitError::Io(error)
@@ -519,9 +537,9 @@ fn command_label(args: &[OsString]) -> String {
 /// Kills `child` and every process it started (Git's remote helpers and ssh
 /// keep its pipes open otherwise). Errors mean the processes already exited.
 fn kill_process_tree(child: &mut Child) {
-    let pid: String = child.id().to_string();
     #[cfg(windows)]
     {
+        let pid: String = child.id().to_string();
         let mut taskkill: Command = Command::new("taskkill");
         taskkill
             .args(["/T", "/F", "/PID", &pid])
@@ -531,14 +549,13 @@ fn kill_process_tree(child: &mut Child) {
         hide_console_window(&mut taskkill);
         let _ = taskkill.status();
     }
+    // A system call, never the `kill` program: the one Ubuntu 24.04 ships
+    // (procps 4.0.4) reads only the first digit of a group id, so `-1443247`
+    // becomes `-1`, which is every process the user owns.
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
     }
     let _ = child.kill();
 }

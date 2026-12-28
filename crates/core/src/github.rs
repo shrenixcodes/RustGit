@@ -26,21 +26,23 @@ const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GithubError {
-    #[error("could not reach GitHub: {0}")]
+    #[error("GitHub cannot be reached: {0}")]
     Network(String),
-    #[error("GitHub answered unexpectedly: {0}")]
+    #[error("RustGit does not understand GitHub's answer: {0}")]
     Protocol(String),
-    #[error("the sign-in code expired; start again")]
+    #[error("The code is no longer valid. Start again to get a new one.")]
     Expired,
-    #[error("sign-in was denied on GitHub")]
+    #[error("The sign-in was refused on GitHub.")]
     Denied,
-    #[error("sign-in was cancelled")]
+    #[error("The sign-in was cancelled.")]
     Cancelled,
-    #[error("GitHub rejected the stored token; sign in again")]
+    #[error("GitHub does not accept the saved token any more. Sign in again.")]
     Unauthorized,
     #[error("GitHub refused: {0}")]
     Rejected(String),
-    #[error("the credential store failed: {0}")]
+    #[error("You already have a repository called {0} on GitHub.")]
+    NameTaken(String),
+    #[error("The credential store of this computer failed: {0}")]
     Store(String),
 }
 
@@ -273,14 +275,20 @@ fn authorised(
     match status {
         200 | 201 => Ok(text),
         401 => Err(GithubError::Unauthorized),
-        _ => {
-            let message: String = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|value| value["message"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| format!("status {status}"));
-            Err(GithubError::Rejected(message))
-        }
+        _ => Err(GithubError::Rejected(
+            refusal(&text).unwrap_or_else(|| format!("status {status}")),
+        )),
     }
+}
+
+/// GitHub's own words: the message, and what is wrong with each field.
+fn refusal(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let mut parts: Vec<&str> = vec![value["message"].as_str()?];
+    if let Some(errors) = value["errors"].as_array() {
+        parts.extend(errors.iter().filter_map(|error| error["message"].as_str()));
+    }
+    Some(parts.join(" "))
 }
 
 pub fn current_account(http: &dyn Http, token: &str) -> Result<GithubAccount, GithubError> {
@@ -329,7 +337,13 @@ pub fn create_repository(
         &format!("{API}/user/repos"),
         token,
         Some(&body),
-    )?;
+    )
+    .map_err(|error| match error {
+        GithubError::Rejected(message) if message.contains("name already exists") => {
+            GithubError::NameTaken(name.to_owned())
+        }
+        other => other,
+    })?;
     serde_json::from_str(&text)
         .map_err(|_| GithubError::Protocol("unreadable repository reply".to_owned()))
 }
@@ -353,6 +367,26 @@ impl KeychainStore {
 
 const DISCONNECTED_SENTINEL: &str = "__DISCONNECTED__";
 
+/// A program that is asked for a saved login while nobody is waiting for it.
+/// It shows no window and asks no questions: what is not there is not there.
+fn quiet(program: &str) -> std::process::Command {
+    let mut command: std::process::Command = std::process::Command::new(program);
+    command
+        .stdin(std::process::Stdio::null())
+        .env("GCM_INTERACTIVE", "never")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Empty rather than absent: Git would look for another program then.
+        .env("GIT_ASKPASS", "")
+        .env("GH_PROMPT_DISABLED", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Probes the local operating system and tool configuration for an existing GitHub token.
 ///
 /// Sources checked in order:
@@ -372,7 +406,7 @@ pub fn probe_local_github_token() -> Option<String> {
     }
 
     // 2. GitHub CLI (gh auth token)
-    if let Ok(output) = std::process::Command::new("gh")
+    if let Ok(output) = quiet("gh")
         .args(["auth", "token", "--hostname", "github.com"])
         .output()
         && output.status.success()
@@ -472,7 +506,7 @@ fn parse_oauth_token_from_hosts(content: &str) -> Option<String> {
 
 fn query_git_credential_helper() -> Option<String> {
     use std::io::Write;
-    let mut child = std::process::Command::new("git")
+    let mut child = quiet("git")
         .args(["credential", "fill"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -567,6 +601,22 @@ mod tests {
     use std::collections::VecDeque;
 
     use super::*;
+
+    #[test]
+    fn the_search_for_a_saved_login_opens_no_window_and_asks_nobody() {
+        let command: std::process::Command = quiet("git");
+        for (name, expected) in [
+            ("GCM_INTERACTIVE", "never"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_ASKPASS", ""),
+        ] {
+            let value = command
+                .get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value);
+            assert_eq!(value, Some(std::ffi::OsStr::new(expected)), "{name}");
+        }
+    }
 
     #[test]
     fn api_sends_authorization_only_when_a_token_is_present() {
@@ -704,9 +754,29 @@ mod tests {
             current_account(&unauthorised, "t"),
             Err(GithubError::Unauthorized)
         ));
-        let refused = Scripted::new(&[], (422, r#"{"message":"name already exists"}"#));
+        let taken = Scripted::new(
+            &[],
+            (
+                422,
+                r#"{"message":"Repository creation failed.","errors":[{"resource":"Repository","code":"custom","field":"name","message":"name already exists on this account"}]}"#,
+            ),
+        );
+        assert!(matches!(
+            create_repository(&taken, "t", "x", None, true),
+            Err(GithubError::NameTaken(name)) if name == "x"
+        ));
+        let refused = Scripted::new(
+            &[],
+            (
+                422,
+                r#"{"message":"Validation Failed","errors":[{"message":"description is too long"}]}"#,
+            ),
+        );
         let error = create_repository(&refused, "t", "x", None, true).expect_err("refused");
-        assert!(error.to_string().contains("name already exists"));
+        assert_eq!(
+            error.to_string(),
+            "GitHub refused: Validation Failed description is too long"
+        );
         let account = Scripted::new(&[], (200, r#"{"login":"octo"}"#));
         assert_eq!(current_account(&account, "t").expect("user").login, "octo");
     }

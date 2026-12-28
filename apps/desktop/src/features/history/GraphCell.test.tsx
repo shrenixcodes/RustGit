@@ -1,74 +1,99 @@
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
-import { GraphCell, GRAPH_PAD_X, graphCanvasWidth, laneCenterX } from "./GraphCell";
-import type { GraphRow } from "./graphLayout";
+import { GraphCell, NextCommit } from "./GraphCell";
+import { initialLayoutState, layoutCommits, type GraphCommit, type GraphRow } from "./graphLayout";
+import { contentLeftFor, laneCenterX, laneWidthFor, linesOf, MAX_DRAWN_LANES } from "./lines";
 
-function sampleRow(overrides: Partial<GraphRow> = {}): GraphRow {
-  return {
-    oid: "aaaa",
-    lane: 0,
-    color: 0,
-    merge: false,
-    root: false,
-    incoming: [{ lane: 0, color: 0 }],
-    outgoing: [{ lane: 0, color: 0 }],
-    passing: [],
-    width: 1,
-    ...overrides,
-  };
+const ROW = 34;
+const LANE = 20;
+const commit = (oid: string, ...parents: string[]): GraphCommit => ({ oid, parents });
+
+/** Pieces of all lines of a history, in the coordinates of the whole picture. */
+function draw(commits: readonly GraphCommit[], head: string) {
+  const rows: GraphRow[] = layoutCommits(commits, initialLayoutState(head)).rows;
+  const pieces = rows.flatMap((row, index) => {
+    const { straight, bends } = linesOf(row, rows[index - 1], rows[index + 1], ROW, LANE);
+    const top: number = index * ROW;
+    return [
+      ...straight.map(({ lane, from, to }) => ({ from: [laneCenterX(lane, LANE), top + from], to: [laneCenterX(lane, LANE), top + to] })),
+      ...bends.map(({ d }) => {
+        const numbers: number[] = (d.match(/-?[\d.]+/g) ?? []).map(Number);
+        return { from: [numbers[0], (numbers[1] as number) + top], to: [numbers[6], (numbers[7] as number) + top] };
+      }),
+    ];
+  });
+  return { rows, pieces };
 }
 
-describe("GraphCell geometry", () => {
-  it("centers lanes inside the graph padding", () => {
-    expect(laneCenterX(0, 16)).toBe(GRAPH_PAD_X + 8);
-    expect(laneCenterX(2, 16)).toBe(GRAPH_PAD_X + 40);
-    expect(graphCanvasWidth(3, 16)).toBe(3 * 16 + GRAPH_PAD_X * 2);
-  });
-
-  it("renders monotonic cubic Bezier curves with non-inverted control points", () => {
-    const row = sampleRow({
-      lane: 0,
-      incoming: [{ lane: 2, color: 2 }],
-      outgoing: [
-        { lane: 0, color: 0 },
-        { lane: 1, color: 1 },
-      ],
-      width: 3,
+describe("lines of the history", () => {
+  it("have no loose ends: every piece starts and ends at a ring or on another line", () => {
+    const { rows, pieces } = draw(
+      [commit("tip", "b1"), commit("head", "m"), commit("m", "a2", "b1"), commit("b2", "b1"), commit("b1", "a1"), commit("a2", "a1"), commit("x", "a1"), commit("a1", "a0"), commit("a0")],
+      "head",
+    );
+    // A line may start anywhere below the hole of the ring it comes from.
+    const atRing = (x: unknown, y: unknown): boolean => rows.some((row, index) => laneCenterX(row.lane, LANE) === x && Math.abs((y as number) - index * ROW - ROW / 2) < 5);
+    const loose = pieces.flatMap((piece) => {
+      const others = pieces.filter((other) => other !== piece);
+      return [piece.from, piece.to].filter(([x, y]) => {
+        if (atRing(x, y)) return false;
+        const meets = (end: readonly unknown[]): boolean => end[0] === x && end[1] === y;
+        const passes = ({ from, to }: (typeof pieces)[number]): boolean => from[0] === x && to[0] === x && (from[1] as number) <= (y as number) && (y as number) <= (to[1] as number);
+        return !others.some((other) => meets(other.from) || meets(other.to) || passes(other));
+      });
     });
-    const { container } = render(
-      <GraphCell row={row} width={graphCanvasWidth(3, 16)} height={32} laneWidth={16} head={false} selected={false} />,
-    );
-    const paths = [...container.querySelectorAll("path")];
-    const curved = paths.map((el) => el.getAttribute("d") ?? "").filter((d) => d.includes(" C "));
-    expect(curved).toHaveLength(2);
-    for (const d of curved) {
-      const match = /M [\d.]+ ([\d.]+) C [\d.]+ ([\d.]+) [\d.]+ ([\d.]+) [\d.]+ ([\d.]+)/.exec(d);
-      expect(match).not.toBeNull();
-      const [, y1, c1y, c2y, y2] = match!.map(Number);
-      expect(c1y).toBeGreaterThanOrEqual(y1!);
-      expect(c2y).toBeGreaterThanOrEqual(c1y!);
-      expect(y2!).toBeGreaterThanOrEqual(c2y!);
-    }
+    expect(loose).toEqual([]);
   });
 
-  it("draws distinct merge diamond, root anchor cap, and HEAD rings", () => {
-    const mergeRender = render(
-      <GraphCell row={sampleRow({ merge: true, outgoing: [{ lane: 0, color: 0 }, { lane: 1, color: 3 }] })} width={44} height={32} laneWidth={16} head={false} selected={false} />,
-    );
-    expect(mergeRender.container.querySelector("rect[transform*='rotate(45']")).not.toBeNull();
+  it("change their lane on the way of a whole row, and draw nothing straight beside that", () => {
+    const { rows } = draw([commit("head", "m"), commit("m", "a", "b"), commit("b", "a"), commit("a")], "head");
+    const [, merge, side, base] = rows as [GraphRow, GraphRow, GraphRow, GraphRow];
+    expect(linesOf(merge, rows[0], side, ROW, LANE).bends).toHaveLength(1);
+    // The commit on the side: its line comes in and goes out as a bend.
+    const lane: number = side.lane;
+    expect(linesOf(side, merge, base, ROW, LANE).straight.filter((line) => line.lane === lane)).toEqual([]);
+  });
 
-    const rootRender = render(
-      <GraphCell row={sampleRow({ root: true, outgoing: [] })} width={44} height={32} laneWidth={16} head={false} selected={false} />,
-    );
-    expect(rootRender.container.querySelectorAll("circle")).toHaveLength(2);
-    expect(rootRender.container.querySelectorAll("path")).toHaveLength(1);
-    const lines = rootRender.container.querySelectorAll("line");
-    expect(lines).toHaveLength(1);
-    expect(lines[0]?.getAttribute("y1")).toBe(lines[0]?.getAttribute("y2"));
+  it("move closer when there are many and stop growing", () => {
+    expect([1, 4, 5, 8, 9, 40].map(laneWidthFor)).toEqual([20, 20, 16, 16, 12, 12]);
+    expect(laneCenterX(MAX_DRAWN_LANES + 5, 12)).toBe(laneCenterX(MAX_DRAWN_LANES, 12));
+    expect(contentLeftFor(1, 20)).toBe(contentLeftFor(3, 20));
+    expect(contentLeftFor(12, 12)).toBeGreaterThan(contentLeftFor(3, 20));
+  });
+});
 
-    const headRender = render(
-      <GraphCell row={sampleRow()} width={44} height={32} laneWidth={16} head={true} selected={true} />,
-    );
-    expect(headRender.container.querySelectorAll("circle")).toHaveLength(4); // selection ring + halo + outer ring + inner core
+describe("GraphCell", () => {
+  const row = (more: Partial<GraphRow> = {}): GraphRow => ({ oid: "a", lane: 0, color: 0, merge: false, root: false, incoming: [{ lane: 0, color: 0 }], outgoing: [{ lane: 0, color: 0 }], passing: [], width: 1, ...more });
+  const cell = (of: GraphRow, { head = false, open = false, next }: { head?: boolean; open?: boolean; next?: "full" | "top" } = {}) =>
+    render(<GraphCell row={of} above={undefined} below={undefined} width={104} height={ROW} laneWidth={LANE} head={head} open={open} next={next} top={ROW} />).container;
+  const mark = (container: HTMLElement) => container.querySelector("[data-mark]") as SVGGElement;
+  const radii = (container: HTMLElement): number[] => [...mark(container).querySelectorAll("circle")].map((circle) => Number(circle.getAttribute("r")));
+
+  it("shows what a commit is by its ring, not only by its colour", () => {
+    const [plain, merge, root, head, open] = [cell(row()), cell(row({ merge: true })), cell(row({ root: true, outgoing: [] })), cell(row(), { head: true }), cell(row(), { open: true })];
+    expect([plain, merge, root, head].map((container) => mark(container).getAttribute("data-mark"))).toEqual(["commit", "merge", "root", "head"]);
+    expect(radii(merge)[1]).toBeGreaterThan(radii(plain)[1] as number);
+    expect(radii(root)).toHaveLength(1);
+    expect(radii(head)[0]).toBeGreaterThan(radii(open)[0] as number);
+    expect(mark(head).querySelectorAll("circle")[1]?.getAttribute("fill")).toBe("var(--rg-accent)");
+  });
+
+  it("has a line from an open commit to its page, in the colour of its branch", () => {
+    const line = cell(row({ lane: 1, color: 3 }), { open: true }).querySelector("[data-open]");
+    expect([line?.getAttribute("d"), line?.getAttribute("stroke")]).toEqual([`M${laneCenterX(1, LANE)} 17H104`, "var(--rg-lane-3)"]);
+    expect(cell(row()).querySelector("[data-open]")).toBeNull();
+  });
+
+  it("goes on with the dashes where the row above ended", () => {
+    const dashes = cell(row(), { next: "full" }).querySelector("[data-next]");
+    expect([dashes?.getAttribute("d"), dashes?.getAttribute("stroke-dashoffset")]).toEqual(["M34 0V34", "2"]);
+    expect(cell(row(), { next: "top" }).querySelector("[data-next]")?.getAttribute("d")).toBe("M34 0V17");
+  });
+
+  it("draws the next commit as an empty ring that is not tied to anything in a new repository", () => {
+    const next = (linked: boolean) => render(<NextCommit width={104} height={52} laneWidth={LANE} linked={linked} open={false} />).container;
+    expect(next(true).querySelector("[data-next]")).not.toBeNull();
+    expect(next(false).querySelector("[data-next]")).toBeNull();
+    expect(next(false).querySelector("circle")?.getAttribute("fill")).toBe("var(--rg-surface)");
   });
 });

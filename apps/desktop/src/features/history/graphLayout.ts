@@ -16,6 +16,10 @@ export interface GraphCommit {
   oid: string;
   /** First parent first, as Git reports them. */
   parents: readonly string[];
+  /** Set by the map, where both sides of a merge can lead to the same shown commit. */
+  merge?: boolean;
+  /** Set by the map when a parent exists but is not loaded yet: the line goes on, so this is no root. */
+  open?: boolean;
 }
 
 export interface LaneLine {
@@ -29,7 +33,7 @@ export interface GraphRow {
   color: number;
   /** True when the commit has more than one parent. */
   merge: boolean;
-  /** True when no parent will follow (root commit or parents outside the walk). */
+  /** True for a commit without parents. */
   root: boolean;
   /** Lanes entering the node from the row above (children). */
   incoming: LaneLine[];
@@ -150,14 +154,16 @@ export function layoutCommits(
     const [firstParent, ...otherParents] = commit.parents;
     if (firstParent === undefined) {
       state.lanes[lane] = null;
+      if (commit.open === true) outgoing.push({ lane, color });
     } else {
       const existing: number = state.lanes.indexOf(firstParent);
       // HEAD's first-parent line keeps its lane; other lines converge into it at the parent.
       const keepLane: boolean = state.headChain.has(commit.oid) && lane < existing;
       if (existing >= 0 && existing !== lane && !keepLane) {
         // Another lane already waits for this parent: join it and free ours.
+        // The way there still belongs to this branch and keeps its colour.
         state.lanes[lane] = null;
-        outgoing.push({ lane: existing, color: state.colors[existing] ?? 0 });
+        outgoing.push({ lane: existing, color });
         if (existing === heldLane) state.headPending = false;
       } else {
         state.lanes[lane] = firstParent;
@@ -185,8 +191,8 @@ export function layoutCommits(
       oid: commit.oid,
       lane,
       color,
-      merge: commit.parents.length > 1,
-      root: commit.parents.length === 0,
+      merge: commit.merge ?? commit.parents.length > 1,
+      root: commit.parents.length === 0 && commit.open !== true,
       incoming,
       outgoing,
       passing,

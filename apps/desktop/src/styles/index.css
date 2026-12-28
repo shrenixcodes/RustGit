@@ -3,13 +3,16 @@
 @import "./tokens.css";
 
 @theme inline {
-  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --font-pixel: "Geist Pixel", "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
   --color-bg: var(--rg-bg);
-  --color-canvas: var(--rg-canvas);
-  --color-sidebar: var(--rg-sidebar);
   --color-surface: var(--rg-surface);
+  --color-canvas: var(--rg-canvas);
   --color-elevated: var(--rg-elevated);
   --color-border: var(--rg-border);
   --color-divider: var(--rg-divider);
@@ -17,45 +20,68 @@
   --color-fg: var(--rg-text);
   --color-fg-secondary: var(--rg-text-secondary);
   --color-fg-muted: var(--rg-text-muted);
+  --color-action: var(--rg-action);
   --color-accent: var(--rg-accent);
-  --color-accent-strong: var(--rg-accent-strong);
   --color-accent-contrast: var(--rg-accent-contrast);
-  --color-sage: var(--rg-accent);
-  --color-moss: var(--rg-moss);
-  --color-clay: var(--rg-clay);
-  --color-clay-text: var(--rg-clay-text);
-  --color-indigo: var(--rg-indigo);
-  --color-indigo-text: var(--rg-indigo-text);
-  --color-lavender: var(--rg-lavender);
-  --color-violet: var(--rg-violet);
-  --color-amber: var(--rg-amber);
-  --color-yellow: var(--rg-yellow);
+  --color-focus: var(--rg-focus);
+  --color-tick: var(--rg-tick);
+  --color-tick-contrast: var(--rg-tick-contrast);
   --color-success: var(--rg-success);
   --color-warning: var(--rg-warning);
   --color-danger: var(--rg-danger);
+  --color-danger-contrast: var(--rg-danger-contrast);
   --color-info: var(--rg-info);
-  --color-selection: var(--rg-selection);
-  --color-selection-strong: var(--rg-selection-strong);
   --color-hover: var(--rg-hover);
+  --color-selection: var(--rg-selection);
+  --color-fill: var(--rg-fill);
+  --color-fill-strong: var(--rg-fill-strong);
   --color-overlay: var(--rg-overlay);
+  --color-key: var(--rg-key);
+  --color-key-sub: var(--rg-key-sub);
+  --color-screen: var(--rg-screen);
+  --color-screen-hover: var(--rg-screen-hover);
+  --color-screen-text: var(--rg-screen-text);
+  --color-screen-strong: var(--rg-screen-strong);
+  --color-screen-pull: var(--rg-screen-pull);
+  --color-screen-push: var(--rg-screen-push);
+  --color-screen-now: var(--rg-screen-now);
+  --color-screen-good: var(--rg-screen-good);
+  --color-screen-bad: var(--rg-screen-bad);
+  --color-screen-off: var(--rg-screen-off);
+  --color-add: var(--rg-diff-add-bg);
+  --color-add-word: var(--rg-diff-add-word);
+  --color-add-ink: var(--rg-diff-add-ink);
+  --color-add-mark: var(--rg-diff-add-mark);
+  --color-del: var(--rg-diff-del-bg);
+  --color-del-word: var(--rg-diff-del-word);
+  --color-del-ink: var(--rg-diff-del-ink);
+  --color-del-mark: var(--rg-diff-del-mark);
+  --color-ours: var(--rg-ours);
+  --color-theirs: var(--rg-theirs);
 
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  /* One step is 4 px. */
+  --spacing: 4px;
 
-  --text-2xs: 10px;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-base: 13px;
-  --text-lg: 15px;
+  --radius-sm: 4px;
+  --radius-md: 5px;
+  --radius-lg: 7px;
+  --radius-xl: 10px;
+  --radius-2xl: 14px;
+
+  --text-xs: var(--rg-text-xs);
+  --text-xs--line-height: 16px;
+  --text-sm: var(--rg-text-sm);
+  --text-sm--line-height: 18px;
+  --text-base: var(--rg-text-base);
+  --text-base--line-height: 20px;
+  --text-lg: var(--rg-text-lg);
+  --text-lg--line-height: 22px;
   --text-xl: 18px;
+  --text-xl--line-height: 24px;
+  --text-2xl: 28px;
+  --text-2xl--line-height: 34px;
 
-  --shadow-subtle: var(--rg-shadow-subtle);
-  --shadow-raised: var(--rg-shadow-raised);
   --shadow-popover: var(--rg-shadow-popover);
-  --shadow-glow: var(--rg-glow);
 
   --default-transition-duration: var(--rg-duration-fast);
   --default-transition-timing-function: var(--rg-ease-out);
@@ -69,10 +95,9 @@
   }
 
   html {
-    font-size: 13px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
+    font-synthesis: none;
     interpolate-size: allow-keywords;
   }
 
@@ -83,13 +108,19 @@
     color: var(--rg-text);
     font-family: var(--font-sans);
     font-size: var(--text-base);
-    line-height: 1.45;
+    line-height: 20px;
     user-select: none;
-    font-feature-settings: "cv11", "ss01";
+  }
+
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
   }
 
   :focus-visible {
-    outline: 2px solid var(--rg-accent);
+    outline: 2px solid var(--rg-focus);
     outline-offset: 2px;
   }
 
@@ -97,9 +128,54 @@
     background: var(--rg-selection-strong);
   }
 
-  input[type="checkbox"],
+  ::placeholder {
+    color: var(--rg-text-muted);
+    opacity: 1;
+  }
+
+  /* Boxes to tick, in the colours of the app; those of the system are grey in the dark. */
+  input:is([type="checkbox"], [type="radio"]) {
+    --rg-mark: polygon(17% 46%, 7% 56%, 40% 89%, 95% 24%, 84% 14%, 39% 67%);
+    position: relative;
+    flex-shrink: 0;
+    margin: 0;
+    border: 1px solid var(--rg-border-control);
+    border-radius: 4px;
+    background: var(--rg-canvas);
+    appearance: none;
+    transition: border-color var(--rg-duration-fast) var(--rg-ease-out);
+  }
+  /* The pointer has more room than the box shows. */
+  input:is([type="checkbox"], [type="radio"])::after {
+    content: "";
+    position: absolute;
+    inset: -6px;
+  }
   input[type="radio"] {
-    accent-color: var(--rg-accent);
+    --rg-mark: circle(32%);
+    border-radius: 50%;
+  }
+  input[type="checkbox"]:indeterminate {
+    --rg-mark: inset(42% 18%);
+  }
+  input:is([type="checkbox"], [type="radio"]):enabled:is(:hover, label:hover *) {
+    border-color: var(--rg-text);
+  }
+  input:is([type="checkbox"], [type="radio"]):disabled {
+    opacity: 0.5;
+  }
+  /* A radio button counts as undecided while none of its group is chosen. */
+  input[type]:is(:checked, [type="checkbox"]:indeterminate):is(:enabled, :disabled) {
+    border-color: var(--rg-tick);
+    background: var(--rg-tick);
+  }
+  input[type]:is(:checked, [type="checkbox"]:indeterminate)::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--rg-tick-contrast);
+    clip-path: var(--rg-mark);
   }
 
   input,
@@ -109,75 +185,84 @@
   }
 
   ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 12px;
+    height: 12px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: var(--rg-border);
-    border: 2px solid transparent;
+    background: var(--rg-scroll);
+    border: 3px solid transparent;
     background-clip: padding-box;
     border-radius: 6px;
   }
+  /* Something to take hold of, even beside a very long list. */
+  ::-webkit-scrollbar-thumb:vertical {
+    min-height: 36px;
+  }
+  ::-webkit-scrollbar-thumb:horizontal {
+    min-width: 36px;
+  }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: var(--rg-border-control);
+    background-color: var(--rg-text-muted);
   }
   ::-webkit-scrollbar-corner {
     background: transparent;
   }
 
-  /* OS preference and the in-app setting both control motion. */
+  /*
+   * The system preference and the in-app setting both control motion. Nothing
+   * moves then: `none` and not a very short duration, which would start a
+   * transition for every property of every element. What says "still running"
+   * (the squares of the display, a light on a key) pulses in place or stays lit.
+   */
   @media (prefers-reduced-motion: reduce) {
     :root:not([data-motion="full"]) *,
     :root:not([data-motion="full"]) *::before,
     :root:not([data-motion="full"]) *::after,
     :root:not([data-motion="full"]) *::backdrop {
-      animation-duration: 0.01ms !important;
-      /* One pass only: an infinite spinner at 0.01ms would repaint constantly. */
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-      scroll-behavior: auto !important;
+      animation: none !important;
+      transition: none !important;
+    }
+    :root:not([data-motion="full"]) .rg-run::before {
+      width: 100%;
+      animation: rg-pulse 1.6s var(--rg-ease-in-out) infinite alternate !important;
+    }
+    :root:not([data-motion="full"]) .rg-late {
+      animation: rg-late 1ms linear 200ms both !important;
     }
   }
   :root[data-motion="reduce"] *,
   :root[data-motion="reduce"] *::before,
   :root[data-motion="reduce"] *::after,
+  :root[data-motion="reduce"] *::backdrop,
+  :root[data-switching] *,
+  :root[data-switching] *::before,
+  :root[data-switching] *::after {
+    transition: none !important;
+  }
+  :root[data-motion="reduce"] *,
+  :root[data-motion="reduce"] *::before,
+  :root[data-motion="reduce"] *::after,
   :root[data-motion="reduce"] *::backdrop {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+    animation: none !important;
   }
-  :root[data-motion="full"] .motion-safe\:animate-spin {
-    animation: spin 1s linear infinite;
+  :root[data-motion="reduce"] .rg-run::before {
+    width: 100%;
+    animation: rg-pulse 1.6s var(--rg-ease-in-out) infinite alternate !important;
   }
-  :root[data-motion="full"] .rg-progress-indeterminate {
-    animation: rg-progress-sweep 1.3s var(--rg-ease-in-out) infinite;
+  :root[data-motion="reduce"] .rg-late {
+    animation: rg-late 1ms linear 200ms both !important;
   }
 
-  /* Full motion mode parameters */
-  :root[data-motion="full"] {
-    --rg-duration-fast: 160ms;
-    --rg-duration-base: 240ms;
-    --rg-duration-slow: 360ms;
-    --rg-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* The focus ring is there in the frame in which the focus is. */
+  :focus-visible {
+    transition-duration: 0s !important;
   }
 
-  /* Keyframes for interface animations */
-  @keyframes rg-modal-enter {
-    from {
-      opacity: 0;
-      transform: translate3d(0, 10px, 0) scale(0.97);
-    }
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
-    }
-  }
-
-  @keyframes rg-backdrop-enter {
+  /* Keyframes. Text is moved by whole pixels and never scaled: it would be blurred on the way. */
+  @keyframes rg-fade {
     from {
       opacity: 0;
     }
@@ -185,146 +270,522 @@
       opacity: 1;
     }
   }
-
-  @keyframes rg-palette-enter {
+  @keyframes rg-rise {
     from {
       opacity: 0;
-      transform: translate3d(0, -12px, 0) scale(0.985);
-    }
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
-    }
-  }
-
-  @keyframes rg-popover-enter {
-    from {
-      opacity: 0;
-      transform: translate3d(0, -6px, 0) scale(0.98);
-    }
-    to {
-      opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
-    }
-  }
-
-  @keyframes rg-drawer-enter {
-    from {
-      opacity: 0;
-      transform: translate3d(0, 18px, 0);
+      transform: translate3d(0, 8px, 0);
     }
     to {
       opacity: 1;
       transform: translate3d(0, 0, 0);
     }
   }
-
-  @keyframes rg-fold-enter {
+  @keyframes rg-drop {
     from {
       opacity: 0;
-      transform: translate3d(0, -5px, 0);
+      transform: translate3d(0, -6px, 0);
     }
     to {
       opacity: 1;
       transform: translate3d(0, 0, 0);
     }
   }
-
-  @keyframes rg-tab-enter {
+  @keyframes rg-slide {
     from {
       opacity: 0;
-      transform: translate3d(0, 5px, 0);
+      transform: translate3d(16px, 0, 0);
     }
     to {
       opacity: 1;
       transform: translate3d(0, 0, 0);
     }
   }
-
-  @keyframes rg-notice-enter {
+  /* Six columns of squares walk over the display, one square at a time. */
+  @keyframes rg-run {
     from {
-      opacity: 0;
-      transform: translate3d(0, -4px, 0);
+      transform: translateX(-48px);
     }
     to {
+      transform: translateX(var(--rg-run-way, 240px));
+    }
+  }
+  @keyframes rg-blink {
+    from {
       opacity: 1;
-      transform: translate3d(0, 0, 0);
+    }
+    to {
+      opacity: 0.15;
+    }
+  }
+  @keyframes rg-pulse {
+    from {
+      opacity: 0.25;
+    }
+    to {
+      opacity: 0.8;
+    }
+  }
+  @keyframes rg-late {
+    from {
+      visibility: hidden;
+    }
+    to {
+      visibility: visible;
     }
   }
 
-  @keyframes rg-progress-sweep {
-    0% {
-      transform: translate3d(-100%, 0, 0);
-    }
-    100% {
-      transform: translate3d(260%, 0, 0);
-    }
+  /* Loading text appears only when there is something to wait for. */
+  .rg-late {
+    animation: rg-late 1ms linear 200ms both;
+  }
+
+  /*
+   * One backdrop for the palette and the sheets: it stays while one replaces
+   * the other, and fades out after they are gone. The dialogs' own backdrops
+   * are transparent.
+   */
+  .rg-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    background: var(--rg-overlay);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--rg-duration-fast) var(--rg-ease-out);
+  }
+  .rg-scrim[data-on] {
+    opacity: 1;
   }
 
   /* Animated surfaces */
   dialog[open] {
-    animation: rg-modal-enter var(--rg-duration-base) var(--rg-ease-out) both;
+    animation: rg-rise var(--rg-duration-base) var(--rg-ease-out) both;
   }
   dialog[open]::backdrop {
-    animation: rg-backdrop-enter var(--rg-duration-base) var(--rg-ease-out) both;
+    animation: rg-fade var(--rg-duration-base) var(--rg-ease-out) both;
   }
   .rg-palette-anim {
-    animation: rg-palette-enter var(--rg-duration-fast) var(--rg-ease-out) both !important;
+    animation: rg-drop var(--rg-duration-fast) var(--rg-ease-out) both !important;
   }
   .rg-popover-anim {
-    animation: rg-popover-enter var(--rg-duration-fast) var(--rg-ease-out) both;
-  }
-  .rg-drawer-anim {
-    animation: rg-drawer-enter var(--rg-duration-base) var(--rg-ease-out) both;
-  }
-  .rg-fold-anim {
-    animation: rg-fold-enter var(--rg-duration-base) var(--rg-ease-out) both;
-  }
-  .rg-tab-anim {
-    animation: rg-tab-enter var(--rg-duration-fast) var(--rg-ease-out) both;
+    animation: rg-drop var(--rg-duration-fast) var(--rg-ease-out) both;
   }
   .rg-notice-anim {
-    animation: rg-notice-enter var(--rg-duration-fast) var(--rg-ease-out) both;
+    animation: rg-rise var(--rg-duration-fast) var(--rg-ease-out) both;
   }
-  .rg-progress-indeterminate {
-    animation: rg-progress-sweep 1.3s var(--rg-ease-in-out) infinite;
+  .rg-page-anim {
+    animation: rg-slide var(--rg-duration-base) var(--rg-ease-out) both;
   }
 }
 
 @layer components {
-  /*
-   * Signature label: lowercase mono with a short leading
-   * hairline ("— staged"). Content stays as written in the source, so
-   * accessible names and innerText are unaffected by styling.
-   */
-  .rg-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    font-weight: 400;
-    letter-spacing: 0.01em;
-    color: var(--rg-text-muted);
+  /* What the opened commit did, or what you are about to say. Longer ones are set smaller. */
+  .rg-headline {
+    font-size: var(--rg-text-headline);
+    line-height: 1.02;
+    font-weight: 700;
+    letter-spacing: -0.045em;
+    text-wrap: balance;
   }
-  .rg-label::before {
-    content: "";
-    width: 10px;
-    height: 1px;
-    background: currentColor;
-    opacity: 0.6;
-    flex-shrink: 0;
+  .rg-headline[data-length="long"] {
+    font-size: calc(var(--rg-text-headline) * 0.76);
+    line-height: 1.08;
+    letter-spacing: -0.04em;
   }
-  /* The same label without the hairline, for tight inline use. */
-  .rg-tag {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    color: var(--rg-text-muted);
+  .rg-headline[data-length="longer"] {
+    font-size: calc(var(--rg-text-headline) * 0.56);
+    line-height: 1.16;
+    letter-spacing: -0.03em;
+  }
+  /* What nobody has written yet, in the colour of the line to it. */
+  .rg-headline::placeholder {
+    color: var(--rg-next);
+  }
+  /* Name of a page. */
+  .rg-page-title {
+    font-size: var(--text-2xl);
+    line-height: var(--text-2xl--line-height);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+  }
+  /* Title of a dialog. */
+  .rg-title {
+    font-size: var(--text-xl);
+    line-height: var(--text-xl--line-height);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  /* Heading of a group inside a view. */
+  .rg-heading {
+    font-size: var(--text-base);
+    line-height: 20px;
+    font-weight: 650;
   }
 
-  /* Canvas tone for graph and diff areas and empty states. Plain tone, no texture. */
-  .rg-canvas {
-    background-color: var(--rg-canvas);
+  /*
+   * A key: its face, the edge below it and a fine line around. Pressed, it
+   * goes down at once, like a real one; nothing of it is animated.
+   */
+  .rg-key {
+    --rg-face: var(--rg-key);
+    --rg-face-hover: var(--rg-key-hover);
+    --rg-edge: var(--rg-key-edge);
+    --rg-rim: var(--rg-key-line);
+    --rg-drop: 3px;
+    margin-bottom: var(--rg-drop);
+    background: var(--rg-face);
+    color: var(--rg-key-text);
+    box-shadow:
+      0 var(--rg-drop) 0 var(--rg-edge),
+      0 0 0 1px var(--rg-rim);
+  }
+  .rg-key:hover:not(:disabled, [aria-disabled="true"]) {
+    background: var(--rg-face-hover);
+  }
+  .rg-key:active:not(:disabled, [aria-disabled="true"]),
+  .rg-key:is([aria-pressed="true"], [aria-expanded="true"]) {
+    transform: translateY(calc(var(--rg-drop) - 1px));
+    box-shadow:
+      0 1px 0 var(--rg-edge),
+      0 0 0 1px var(--rg-rim);
+  }
+  /* A key that is on stays down, in the colours turned round. */
+  .rg-key[aria-pressed="true"] {
+    --rg-face: var(--rg-tick);
+    --rg-face-hover: var(--rg-tick);
+    color: var(--rg-tick-contrast);
+  }
+  /* Late, so that something quick does not make it flicker. */
+  .rg-key:is(:disabled, [aria-disabled="true"]) {
+    color: var(--rg-key-sub);
+    transition: color var(--rg-duration-fast) var(--rg-ease-out) 150ms;
+  }
+  .rg-key-dark {
+    --rg-face: var(--rg-key-dark);
+    --rg-face-hover: var(--rg-key-dark-hover);
+    --rg-edge: var(--rg-key-dark-edge);
+    --rg-rim: var(--rg-key-dark-line);
+    --rg-key-sub: var(--rg-key-dark-sub);
+    --rg-led-off: var(--rg-led-dark-off);
+    color: var(--rg-key-dark-text);
+  }
+  .rg-key-accent {
+    --rg-face: var(--rg-accent);
+    --rg-face-hover: var(--rg-accent-strong);
+    --rg-edge: var(--rg-accent-edge);
+    --rg-rim: var(--rg-accent-edge);
+    --rg-key-sub: var(--rg-accent-sub);
+    color: var(--rg-accent-contrast);
+  }
+  .rg-key-danger {
+    --rg-face: var(--rg-danger);
+    --rg-face-hover: var(--rg-danger);
+    --rg-edge: var(--rg-danger-edge);
+    --rg-rim: var(--rg-danger-edge);
+    color: var(--rg-danger-contrast);
+  }
+  /* The four large ones beside the display. */
+  .rg-key-large {
+    --rg-drop: 7px;
+  }
+  /* The one in the track of a switch. */
+  .rg-key-flat {
+    --rg-drop: 2px;
+  }
+
+  /* A light on a key: lit when the key has something to do, blinking while it is at it. */
+  .rg-led {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--rg-led-off);
+  }
+  .rg-led[data-lit] {
+    background: var(--rg-accent);
+  }
+  .rg-key-accent .rg-led {
+    background: var(--rg-accent-edge);
+  }
+  .rg-key-accent .rg-led[data-lit] {
+    background: #ffffff;
+  }
+  .rg-led[data-busy] {
+    background: var(--rg-accent);
+    animation: rg-blink 0.9s steps(2, jump-none) infinite alternate;
+  }
+
+  /* The display, with a frame that is a part of the plate. */
+  .rg-screen {
+    background: var(--rg-screen);
+    color: var(--rg-screen-text);
+    box-shadow:
+      0 0 0 3px var(--rg-screen-ring),
+      0 4px 0 3px var(--rg-screen-low);
+  }
+  .rg-screen :focus-visible {
+    outline-color: var(--rg-screen-push);
+  }
+  .rg-screen ::selection {
+    background: var(--rg-screen-push);
+    color: var(--rg-screen);
+  }
+  /* Letters of the display. Each dot is one pixel of the screen, or two. */
+  .rg-pixel {
+    font-family: var(--font-pixel);
+    font-size: var(--rg-pixel);
+    line-height: 28px;
+    letter-spacing: 0;
+  }
+  .rg-pixel-large {
+    font-family: var(--font-pixel);
+    font-size: var(--rg-pixel-large);
+    line-height: 56px;
+    letter-spacing: 0;
+  }
+  /* The small print of the display. */
+  .rg-print {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 18px;
+    letter-spacing: -0.01em;
+  }
+  /* A square of 6 px in every field of 8 px: dark ones, and those that are lit. */
+  .rg-squares {
+    --rg-lit: var(--rg-tick);
+    background: conic-gradient(from 270deg at 6px 6px, var(--rg-unlit, var(--rg-fill-strong)) 90deg, transparent 0) 0 0 / 8px 8px;
+  }
+  .rg-screen .rg-squares {
+    --rg-lit: var(--rg-screen-push);
+    --rg-unlit: var(--rg-screen-off);
+  }
+  .rg-done,
+  .rg-run::before {
+    background: conic-gradient(from 270deg at 6px 6px, var(--rg-lit) 90deg, transparent 0) 0 0 / 8px 8px;
+  }
+  .rg-done {
+    width: var(--rg-done);
+  }
+  @supports (width: round(down, 50%, 8px)) {
+    .rg-done {
+      width: round(up, var(--rg-done), 8px);
+    }
+  }
+  .rg-run {
+    overflow: hidden;
+  }
+  .rg-run::before {
+    content: "";
+    display: block;
+    width: 48px;
+    height: 100%;
+    animation: rg-run var(--rg-run-time, 1.8s) steps(var(--rg-run-steps, 36)) infinite;
+  }
+
+  /* What a commit did, in its row. */
+  .rg-row-title {
+    font-size: var(--text-base);
+    font-weight: 500;
+  }
+  /* The same for the commit that is being written. */
+  .rg-next-title {
+    font-size: var(--rg-text-next);
+  }
+
+  /*
+   * While a page is open, the history below it is a rail with nothing but its
+   * lines, and a row answers over its whole width.
+   */
+  .rg-rail [data-row]:hover {
+    background: var(--rg-hover);
+  }
+  .rg-rail:focus-visible [data-row][aria-selected="true"] {
+    outline: 2px solid var(--rg-focus);
+    outline-offset: -2px;
+  }
+  .rg-rail::-webkit-scrollbar-thumb {
+    background-color: transparent;
+  }
+
+  /*
+   * An index of files has its scroll bar between itself and the code: it is
+   * there for the pointer only. The colour goes through a property of the index,
+   * because a browser does not paint a bar again when only its own style changes.
+   */
+  .rg-index {
+    --rg-bar: transparent;
+    scrollbar-gutter: stable;
+  }
+  .rg-index:hover {
+    --rg-bar: var(--rg-scroll);
+  }
+  .rg-index::-webkit-scrollbar-thumb {
+    background-color: var(--rg-bar);
+  }
+
+  /* The one file that is being read, in the index beside the diffs. A box to tick in it is turned round as well. */
+  .rg-chosen {
+    background: var(--rg-text);
+    color: var(--rg-canvas);
+  }
+  .rg-chosen input {
+    --rg-tick: var(--rg-canvas);
+    --rg-tick-contrast: var(--rg-text);
+  }
+  .rg-chosen input:not(:checked, :indeterminate) {
+    border-color: currentColor;
+    background: transparent;
+  }
+
+  /*
+   * The part of a page that scrolls. What is in it goes by its size, not by
+   * that of the window. The room for its scroll bar is always there, so that
+   * nothing moves sideways when more comes to read.
+   */
+  .rg-scroller {
+    container: page / size;
+    overflow: hidden auto;
+    scrollbar-gutter: stable;
+    outline: none;
+  }
+
+  /* Code: same size, line and tab width wherever a file is shown. */
+  .rg-code {
+    font-family: var(--font-mono);
+    font-size: var(--rg-text-code);
+    line-height: var(--rg-line);
+    letter-spacing: 0;
+    tab-size: 4;
+  }
+  /*
+   * A line of a diff. The words are coloured by the classes below, so the line
+   * itself only says what happened to it: with its sign and with its tint.
+   */
+  .rg-line {
+    position: relative;
+    display: flex;
+    min-height: var(--rg-line);
+    white-space: pre;
+  }
+  .rg-line[data-kind="add"] {
+    --rg-ink: var(--rg-diff-add-ink);
+    background-color: var(--rg-diff-add-bg);
+  }
+  .rg-line[data-kind="delete"] {
+    --rg-ink: var(--rg-diff-del-ink);
+    background-color: var(--rg-diff-del-bg);
+  }
+  .rg-line[aria-selected="true"] {
+    background-image: linear-gradient(var(--rg-selection), var(--rg-selection));
+  }
+  .group\/list:focus-visible .rg-line[data-current] {
+    outline: 2px solid var(--rg-focus);
+    outline-offset: -2px;
+  }
+  .rg-line-number {
+    flex: none;
+    min-width: 40px;
+    padding-left: 6px;
+    text-align: right;
+    font-size: 12px;
+    color: var(--rg-text-muted);
+    user-select: none;
+  }
+  .rg-line-sign {
+    flex: none;
+    width: 32px;
+    text-align: center;
+    font-weight: 600;
+    user-select: none;
+  }
+  .rg-line[data-kind="add"] :is(.rg-line-number, .rg-line-sign),
+  .rg-line[data-kind="delete"] :is(.rg-line-number, .rg-line-sign) {
+    color: var(--rg-ink);
+  }
+  /* Long lines go on below instead of running out of sight. */
+  .rg-line-text {
+    flex: 1;
+    min-width: 0;
+    padding-right: 24px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .rg-line[data-kind="add"] .rg-line-word {
+    background-color: var(--rg-diff-add-word);
+  }
+  .rg-line[data-kind="delete"] .rg-line-word {
+    background-color: var(--rg-diff-del-word);
+  }
+
+  /*
+   * What one side of a conflict has: a line with the colour of its side at the
+   * edge, or only that edge, broken, where it took a line out.
+   */
+  .rg-line[data-side="ours"] {
+    --rg-ink: var(--rg-ours);
+    --rg-word: var(--rg-ours-word);
+    background-color: var(--rg-ours-bg);
+  }
+  .rg-line[data-side="theirs"] {
+    --rg-ink: var(--rg-theirs);
+    --rg-word: var(--rg-theirs-word);
+    background-color: var(--rg-theirs-bg);
+  }
+  .rg-line[data-side="base"] {
+    --rg-word: var(--rg-divider);
+  }
+  .rg-line[data-side] .rg-line-word {
+    background-color: var(--rg-word);
+  }
+  .rg-line:is([data-side="ours"], [data-side="theirs"])::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: 3px;
+    background: var(--rg-ink);
+  }
+  .rg-line[data-side][data-gone]::before {
+    background: repeating-linear-gradient(to bottom, var(--rg-ink) 0 4px, transparent 4px 8px);
+  }
+
+  /*
+   * The line beside a file with conflicts, as in the history: drawn as far
+   * down as everything is decided, and broken from the first open conflict on.
+   */
+  .rg-track {
+    position: relative;
+    padding-left: 34px;
+  }
+  .rg-track::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 14px;
+    width: 4px;
+    background: var(--rg-lane-0);
+  }
+  .rg-track[data-open]::before {
+    background: repeating-linear-gradient(to bottom, var(--rg-next) 0 4px, transparent 4px 8px);
+  }
+
+  .rg-hl-keyword {
+    color: var(--rg-code-keyword);
+    font-weight: 500;
+  }
+  .rg-hl-string {
+    color: var(--rg-code-string);
+  }
+  .rg-hl-comment {
+    color: var(--rg-code-comment);
+  }
+  .rg-hl-function {
+    color: var(--rg-code-function);
+  }
+  .rg-hl-number {
+    color: var(--rg-code-number);
+  }
+  .rg-hl-operator {
+    color: var(--rg-code-operator);
   }
 
   .rg-row {
@@ -332,5 +793,94 @@
   }
   .rg-control {
     height: var(--rg-control);
+  }
+
+  /* Something is left out here. */
+  .rg-gap {
+    height: 4px;
+    background: repeating-linear-gradient(to right, var(--rg-next) 0 4px, transparent 4px 8px);
+  }
+
+  /* Numbers that stand under each other. */
+  .rg-figures {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * Contrast themes of Windows: the system takes the colours of text, areas and
+ * borders, and drops gradients and shadows. What only a tint or a shadow says
+ * is said by a line then, and the history wears the colour of the text.
+ */
+@media (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"]) {
+    appearance: auto;
+  }
+  input:is([type="checkbox"], [type="radio"])::before {
+    display: none;
+  }
+  :root {
+    --rg-lane-0: CanvasText !important;
+    --rg-lane-1: CanvasText !important;
+    --rg-lane-2: CanvasText !important;
+    --rg-lane-3: CanvasText !important;
+    --rg-lane-4: CanvasText !important;
+    --rg-lane-5: CanvasText !important;
+    --rg-next: CanvasText !important;
+    --rg-surface: Canvas !important;
+    --rg-accent: Highlight !important;
+    --rg-accent-strong: Highlight !important;
+    --rg-accent-contrast: HighlightText !important;
+    --rg-accent-sub: HighlightText !important;
+    --rg-accent-edge: ButtonBorder !important;
+    --rg-focus: Highlight !important;
+    --rg-screen-off: Canvas !important;
+    --rg-screen-push: CanvasText !important;
+    --rg-screen-now: Highlight !important;
+  }
+  /* The filled button: the system would draw its own background behind the text, in the colour of the text. */
+  .rg-key-accent,
+  .rg-led,
+  .rg-squares,
+  .rg-run::before {
+    forced-color-adjust: none;
+  }
+  .rg-led:not([data-lit], [data-busy]) {
+    background: GrayText;
+  }
+  .rg-key-accent .rg-led[data-lit] {
+    background: HighlightText;
+  }
+  .rg-screen {
+    outline: 1px solid CanvasText;
+  }
+  button:not([role]),
+  [role="radiogroup"] {
+    outline: 1px solid ButtonBorder;
+    outline-offset: -1px;
+  }
+  [role="treeitem"][aria-selected="true"],
+  [role="option"][aria-selected="true"],
+  [role="radio"][aria-checked="true"],
+  [aria-current="page"],
+  [aria-current="true"],
+  button[aria-pressed="true"],
+  button[aria-expanded="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* In a tree the row says where the keyboard is. Inside the edge, where nothing cuts it off. */
+  :focus-visible:not([role="tree"]) {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+  .rg-line[data-side]::before,
+  .rg-track::before,
+  .rg-gap {
+    --rg-ink: CanvasText;
+    forced-color-adjust: none;
+  }
+  .rg-line-word {
+    text-decoration: underline;
   }
 }

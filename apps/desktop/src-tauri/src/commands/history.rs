@@ -2,11 +2,11 @@
 
 use rustgit_core::CommandResult;
 use rustgit_git_engine::history::LogSearch;
-use rustgit_git_engine::integrate::{ConflictSide, MergeStrategy};
+use rustgit_git_engine::integrate::MergeStrategy;
 use rustgit_git_engine::refs::CheckoutMode;
 use rustgit_git_engine::{
-    CommitDetails, Comparison, ConflictVersions, DEFAULT_CONTEXT_LINES, FileDiff,
-    IntegrationResult, LogPage, LogQuery, RefList, StatusSnapshot,
+    CommitDetails, Comparison, ConflictResolution, ConflictVersions, DEFAULT_CONTEXT_LINES,
+    FileDiff, IntegrationResult, LogPage, LogQuery, RefList, StatusSnapshot,
 };
 use tauri::{AppHandle, State};
 
@@ -311,11 +311,23 @@ pub async fn resolve_conflict(
     state: State<'_, AppState>,
     id: i64,
     path: String,
-    content: Option<String>,
-    take: Option<ConflictSide>,
+    based_on: String,
+    resolution: ConflictResolution,
 ) -> CommandResult<StatusSnapshot> {
     write(&state, id, move |git, root| {
-        rustgit_git_engine::resolve_conflict(git, root, &path, content.as_deref(), take)
+        rustgit_git_engine::resolve_conflict(git, root, &path, &based_on, &resolution)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reopen_conflict(
+    state: State<'_, AppState>,
+    id: i64,
+    path: String,
+) -> CommandResult<StatusSnapshot> {
+    write(&state, id, move |git, root| {
+        rustgit_git_engine::reopen_conflict(git, root, &path)
     })
     .await
 }

@@ -1,5 +1,10 @@
 //! Per-file diffs (`git diff`) parsed into hunks and lines.
+//!
+//! Git's output is parsed as bytes. The text of a line is decoded for display
+//! only; patches are built from the bytes, so a file in Latin-1, Shift-JIS or
+//! any other encoding keeps every character when a part of it is staged.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -51,13 +56,42 @@ pub struct DiffLine {
     pub kind: DiffLineKind,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
+    /// Text for display. Bytes that are not UTF-8 appear as U+FFFD.
     pub content: String,
     pub no_newline_at_end: bool,
+    /// The bytes of the line, kept only where `content` cannot represent them.
+    #[serde(skip)]
+    raw: Option<Box<[u8]>>,
+}
+
+impl DiffLine {
+    fn parse(kind: DiffLineKind, old_line: Option<u32>, new_line: Option<u32>, raw: &[u8]) -> Self {
+        let (content, raw) = match std::str::from_utf8(raw) {
+            Ok(text) => (text.to_owned(), None),
+            Err(_) => (String::from_utf8_lossy(raw).into_owned(), Some(raw.into())),
+        };
+        Self {
+            kind,
+            old_line,
+            new_line,
+            content,
+            no_newline_at_end: false,
+            raw,
+        }
+    }
+
+    /// The line exactly as it is in the file, without its line break.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(self.content.as_bytes())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffHunk {
+    /// Names the header and the exact lines of this hunk. A request that
+    /// carries it can never act on newer content than the user was shown.
+    pub id: String,
     pub header: String,
     pub old_start: u32,
     pub old_lines: u32,
@@ -80,7 +114,7 @@ pub struct FileDiff {
     pub deleted: u32,
     /// Raw file header (`diff --git` … `+++`), used to rebuild patches.
     #[serde(skip)]
-    pub(crate) file_header: String,
+    pub(crate) file_header: Vec<u8>,
 }
 
 /// Request for a single file's diff.
@@ -100,7 +134,7 @@ const MAX_CONTEXT_LINES: u32 = 20;
 pub(crate) fn unified_arg(context_lines: u32) -> GitResult<String> {
     if context_lines > MAX_CONTEXT_LINES {
         return Err(GitError::InvalidRequest(format!(
-            "contextLines must be between 0 and {MAX_CONTEXT_LINES}"
+            "The number of context lines must be between 0 and {MAX_CONTEXT_LINES}."
         )));
     }
     Ok(format!("--unified={context_lines}"))
@@ -110,7 +144,7 @@ pub fn file_diff(git: &GitExecutor, root: &Path, request: &DiffRequest<'_>) -> G
     validate_relative_path(request.path)?;
     if request.side == DiffSide::Commit {
         return Err(GitError::InvalidRequest(
-            "use commit_file_diff for commit diffs".to_owned(),
+            "The diff of a commit is read with commit_file_diff.".to_owned(),
         ));
     }
     let unified: String = unified_arg(request.context_lines)?;
@@ -135,6 +169,7 @@ pub fn file_diff(git: &GitExecutor, root: &Path, request: &DiffRequest<'_>) -> G
                 "--no-index",
                 "--no-color",
                 "--no-ext-diff",
+                "--no-textconv",
                 unified.as_str(),
                 "--",
                 "/dev/null",
@@ -232,7 +267,11 @@ pub(crate) fn parse_file_diff_capped(
     side: DiffSide,
     truncated: bool,
 ) -> GitResult<FileDiff> {
-    let text: String = String::from_utf8_lossy(raw).into_owned();
+    let header_end: usize = raw
+        .windows(4)
+        .position(|window: &[u8]| window == b"\n@@ ")
+        .map_or(raw.len(), |index: usize| index + 1);
+    let (header, body) = raw.split_at(header_end);
     let mut diff: FileDiff = FileDiff {
         path: String::new(),
         original_path: None,
@@ -243,15 +282,9 @@ pub(crate) fn parse_file_diff_capped(
         hunks: Vec::new(),
         added: 0,
         deleted: 0,
-        file_header: String::new(),
+        file_header: header.to_owned(),
     };
-
-    let header_end: usize = text
-        .find("\n@@ ")
-        .map_or(text.len(), |index: usize| index + 1);
-    let (header, body) = text.split_at(header_end);
-    diff.file_header = header.to_owned();
-    for line in header.lines() {
+    for line in String::from_utf8_lossy(header).lines() {
         if line.starts_with("new file mode") {
             diff.status = DiffFileStatus::Added;
         } else if line.starts_with("deleted file mode") {
@@ -266,17 +299,18 @@ pub(crate) fn parse_file_diff_capped(
     if diff.binary {
         return Ok(diff);
     }
-    if truncated || raw.len() > MAX_DIFF_BYTES || body.lines().count() > MAX_DIFF_LINES {
+    let lines = || body.split_inclusive(|byte: &u8| *byte == b'\n');
+    if truncated || raw.len() > MAX_DIFF_BYTES || lines().count() > MAX_DIFF_LINES {
         diff.too_large = true;
         return Ok(diff);
     }
 
     let mut old_line: u32 = 0;
     let mut new_line: u32 = 0;
-    for line in body.split_inclusive('\n') {
-        let line: &str = line.strip_suffix('\n').unwrap_or(line);
-        if line.starts_with("@@ ") {
-            let hunk: DiffHunk = parse_hunk_header(line)?;
+    for line in lines() {
+        let line: &[u8] = line.strip_suffix(b"\n").unwrap_or(line);
+        if line.starts_with(b"@@ ") {
+            let hunk: DiffHunk = parse_hunk_header(&String::from_utf8_lossy(line))?;
             old_line = hunk.old_start;
             new_line = hunk.new_start;
             diff.hunks.push(hunk);
@@ -285,60 +319,48 @@ pub(crate) fn parse_file_diff_capped(
         let Some(hunk) = diff.hunks.last_mut() else {
             continue;
         };
-        let (marker, content) = line.split_at(line.chars().next().map_or(0, char::len_utf8));
-        let parsed: DiffLine = match marker {
-            " " => {
-                let parsed = DiffLine {
-                    kind: DiffLineKind::Context,
-                    old_line: Some(old_line),
-                    new_line: Some(new_line),
-                    content: content.to_owned(),
-                    no_newline_at_end: false,
-                };
-                old_line += 1;
-                new_line += 1;
-                parsed
-            }
-            "+" => {
-                diff.added += 1;
-                let parsed = DiffLine {
-                    kind: DiffLineKind::Add,
-                    old_line: None,
-                    new_line: Some(new_line),
-                    content: content.to_owned(),
-                    no_newline_at_end: false,
-                };
-                new_line += 1;
-                parsed
-            }
-            "-" => {
-                diff.deleted += 1;
-                let parsed = DiffLine {
-                    kind: DiffLineKind::Delete,
-                    old_line: Some(old_line),
-                    new_line: None,
-                    content: content.to_owned(),
-                    no_newline_at_end: false,
-                };
-                old_line += 1;
-                parsed
-            }
-            "\\" => {
+        let (kind, content) = match line.split_first() {
+            Some((b' ', content)) => (DiffLineKind::Context, content),
+            Some((b'+', content)) => (DiffLineKind::Add, content),
+            Some((b'-', content)) => (DiffLineKind::Delete, content),
+            Some((b'\\', _)) => {
                 if let Some(previous) = hunk.lines.last_mut() {
                     previous.no_newline_at_end = true;
                 }
                 continue;
             }
-            _ => {
+            // `diff.suppressBlankEmpty` drops the space of an empty line.
+            None => (DiffLineKind::Context, line),
+            Some(_) => {
                 return Err(GitError::Parse {
                     command: "diff".to_owned(),
-                    detail: format!("unexpected line in hunk: {line}"),
+                    detail: format!("unexpected line in hunk: {}", String::from_utf8_lossy(line)),
                 });
             }
         };
-        hunk.lines.push(parsed);
+        let old: Option<u32> = (kind != DiffLineKind::Add).then_some(old_line);
+        let new: Option<u32> = (kind != DiffLineKind::Delete).then_some(new_line);
+        old_line += u32::from(old.is_some());
+        new_line += u32::from(new.is_some());
+        diff.added += u32::from(kind == DiffLineKind::Add);
+        diff.deleted += u32::from(kind == DiffLineKind::Delete);
+        hunk.lines.push(DiffLine::parse(kind, old, new, content));
+    }
+    for hunk in &mut diff.hunks {
+        hunk.id = hunk_id(hunk);
     }
     Ok(diff)
+}
+
+/// A hash of everything a patch for this hunk is built from. It is compared
+/// within one run of the app only, so the hasher may differ between versions.
+fn hunk_id(hunk: &DiffHunk) -> String {
+    let mut hasher: DefaultHasher = DefaultHasher::new();
+    hunk.header.hash(&mut hasher);
+    for line in &hunk.lines {
+        (line.kind as u8, line.no_newline_at_end, line.bytes()).hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 /// Parses `@@ -a[,b] +c[,d] @@ section`.
@@ -369,6 +391,7 @@ pub(crate) fn parse_hunk_header(line: &str) -> GitResult<DiffHunk> {
     let (old_start, old_lines) = range(old).ok_or_else(error)?;
     let (new_start, new_lines) = range(new).ok_or_else(error)?;
     Ok(DiffHunk {
+        id: String::new(),
         header: line.to_owned(),
         old_start,
         old_lines,
@@ -483,7 +506,53 @@ mod tests {
         let second: &DiffHunk = &diff.hunks[1];
         assert_eq!((second.old_start, second.old_lines), (10, 1));
         assert!(second.lines[1].no_newline_at_end);
-        assert!(diff.file_header.ends_with("+++ b/f.txt\n"));
+        assert!(diff.file_header.ends_with(b"+++ b/f.txt\n"));
+    }
+
+    #[test]
+    fn keeps_the_bytes_of_lines_that_are_not_utf8() {
+        let raw: &[u8] = b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@ Gr\xF6\xDFe\n a\n-Caf\xC3\xA9\n+Caf\xE9\r\n";
+        let diff: FileDiff = parse_file_diff(raw, DiffSide::Unstaged).expect("parse");
+        let lines: &[DiffLine] = &diff.hunks[0].lines;
+        assert_eq!(lines[1].content, "Caf\u{e9}");
+        assert_eq!(lines[1].bytes(), b"Caf\xC3\xA9");
+        assert_eq!(lines[2].content, "Caf\u{fffd}\r");
+        assert_eq!(lines[2].bytes(), b"Caf\xE9\r");
+    }
+
+    #[test]
+    fn the_id_of_a_hunk_covers_its_header_and_every_byte() {
+        let id = |body: &[u8]| -> String {
+            let raw: Vec<u8> = [&b"--- a/f\n+++ b/f\n"[..], body].concat();
+            let diff: FileDiff = parse_file_diff(&raw, DiffSide::Unstaged).expect("parse");
+            diff.hunks[0].id.clone()
+        };
+        let shown: String = id(b"@@ -1 +1 @@\n-a\n+b\n");
+        assert_eq!(shown, id(b"@@ -1 +1 @@\n-a\n+b\n@@ -9 +9 @@\n-x\n+y\n"));
+        assert_ne!(shown, id(b"@@ -2 +2 @@\n-a\n+b\n"));
+        assert_ne!(shown, id(b"@@ -1 +1 @@\n-a\n+c\n"));
+        assert_ne!(
+            shown,
+            id(b"@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n")
+        );
+        // The same text on screen, other bytes in the file.
+        assert_ne!(
+            id(b"@@ -1 +1 @@\n-a\n+\xE4\n"),
+            id(b"@@ -1 +1 @@\n-a\n+\xF6\n")
+        );
+    }
+
+    #[test]
+    fn an_empty_line_without_its_space_is_context() {
+        let raw: &[u8] = b"--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n\n-a\n+b\n\n";
+        let diff: FileDiff = parse_file_diff(raw, DiffSide::Unstaged).expect("parse");
+        let lines: &[DiffLine] = &diff.hunks[0].lines;
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            (lines[0].kind, lines[0].bytes()),
+            (DiffLineKind::Context, &b""[..])
+        );
+        assert_eq!((lines[3].old_line, lines[3].new_line), (Some(3), Some(3)));
     }
 
     #[test]

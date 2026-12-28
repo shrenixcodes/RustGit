@@ -1,33 +1,14 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
-/** The one unfolded region: it sits directly below row `after`. */
-export interface Unfolding {
-  after: number;
-  height: number;
-}
-
-/** Top offset of row `index`, accounting for an unfolded region above it. */
-export function rowTop(index: number, rowHeight: number, unfolding: Unfolding | null): number {
-  return index * rowHeight + (unfolding !== null && index > unfolding.after ? unfolding.height : 0);
+/** Top of row `index`. The first row, where the next commit is written, is `lead` taller than the rest. */
+export function rowTop(index: number, rowHeight: number, lead: number = 0): number {
+  return index * rowHeight + (index > 0 ? lead : 0);
 }
 
 /** Rows to render for a scroll position, with overscan. */
-export function computeThreadWindow(
-  count: number,
-  rowHeight: number,
-  unfolding: Unfolding | null,
-  scrollTop: number,
-  viewport: number,
-  overscan: number,
-): { start: number; end: number } {
+export function computeThreadWindow(count: number, rowHeight: number, scrollTop: number, viewport: number, overscan: number, lead: number = 0): { start: number; end: number } {
   if (count === 0) return { start: 0, end: 0 };
-  const rowAt = (offset: number): number => {
-    if (unfolding === null) return Math.floor(offset / rowHeight);
-    const regionStart: number = (unfolding.after + 1) * rowHeight;
-    if (offset < regionStart) return Math.floor(offset / rowHeight);
-    if (offset < regionStart + unfolding.height) return unfolding.after;
-    return Math.floor((offset - unfolding.height) / rowHeight);
-  };
+  const rowAt = (position: number): number => (position < rowHeight + lead ? 0 : Math.floor((position - lead) / rowHeight));
   const first: number = rowAt(Math.max(0, scrollTop));
   const last: number = rowAt(Math.max(0, scrollTop) + viewport);
   const start: number = Math.max(0, Math.min(count - 1, first - overscan));
@@ -35,41 +16,40 @@ export function computeThreadWindow(
   return { start, end: Math.max(end, start + 1) };
 }
 
-const OVERSCAN = 10;
+export const OVERSCAN = 10;
 
 /**
- * Windowed rendering for the thread: fixed-height rows plus at most one
- * unfolded region of known height. Only nearby rows are mounted, and
- * sub-row scroll events that keep the same visible range skip React renders.
+ * Windowed rendering for the history: rows of one height, the first one
+ * taller. Only nearby rows are mounted, and scroll events that keep the same
+ * visible range skip React renders.
  */
 export function useThreadWindow(
   container: RefObject<HTMLElement | null>,
   count: number,
   rowHeight: number,
-  unfolding: Unfolding | null,
+  lead: number,
 ): {
   start: number;
   end: number;
   totalHeight: number;
   viewport: number;
-  ensureVisible: (index: number, extra?: number) => void;
+  ensureVisible: (index: number) => void;
+  scrollBy: (distance: number) => void;
 } {
   const scrollTopRef = useRef<number>(0);
   const [viewport, setViewport] = useState<number>(800);
   const [, setWindowTick] = useState<number>(0);
 
-  const { start, end } = computeThreadWindow(count, rowHeight, unfolding, scrollTopRef.current, viewport, OVERSCAN);
+  const { start, end } = computeThreadWindow(count, rowHeight, scrollTopRef.current, viewport, OVERSCAN, lead);
 
-  const latestRef = useRef({ count, rowHeight, unfolding, viewport, start, end });
-  latestRef.current = { count, rowHeight, unfolding, viewport, start, end };
+  const latestRef = useRef({ count, rowHeight, lead, viewport, start, end });
+  latestRef.current = { count, rowHeight, lead, viewport, start, end };
 
   const syncScrollRange = useCallback((nextTop: number): void => {
     scrollTopRef.current = nextTop;
     const cur = latestRef.current;
-    const next = computeThreadWindow(cur.count, cur.rowHeight, cur.unfolding, nextTop, cur.viewport, OVERSCAN);
-    if (next.start !== cur.start || next.end !== cur.end) {
-      setWindowTick((tick) => tick + 1);
-    }
+    const next = computeThreadWindow(cur.count, cur.rowHeight, nextTop, cur.viewport, OVERSCAN, cur.lead);
+    if (next.start !== cur.start || next.end !== cur.end) setWindowTick((tick) => tick + 1);
   }, []);
 
   useLayoutEffect(() => {
@@ -89,24 +69,30 @@ export function useThreadWindow(
   }, [container, syncScrollRange]);
 
   const ensureVisible = useCallback(
-    (index: number, extra: number = 0): void => {
+    (index: number): void => {
       const element: HTMLElement | null = container.current;
       if (element === null) return;
       const cur = latestRef.current;
-      const top: number = rowTop(index, cur.rowHeight, cur.unfolding);
-      const bottom: number = top + cur.rowHeight + extra;
+      const top: number = rowTop(index, cur.rowHeight, cur.lead);
+      const bottom: number = top + cur.rowHeight + (index === 0 ? cur.lead : 0);
       const height: number = element.clientHeight > 0 ? element.clientHeight : 800;
-      if (top < element.scrollTop) {
-        element.scrollTop = top;
-        syncScrollRange(top);
-      } else if (bottom > element.scrollTop + height) {
-        const nextTop: number = Math.min(top, bottom - height);
-        element.scrollTop = nextTop;
-        syncScrollRange(nextTop);
-      }
+      if (top < element.scrollTop) element.scrollTop = top;
+      else if (bottom > element.scrollTop + height) element.scrollTop = bottom - height;
+      else return;
+      syncScrollRange(element.scrollTop);
     },
     [container, syncScrollRange],
   );
 
-  return { start, end, totalHeight: count * rowHeight + (unfolding?.height ?? 0), viewport, ensureVisible };
+  const scrollBy = useCallback(
+    (distance: number): void => {
+      const element: HTMLElement | null = container.current;
+      if (element === null || distance === 0) return;
+      element.scrollTop += distance;
+      syncScrollRange(element.scrollTop);
+    },
+    [container, syncScrollRange],
+  );
+
+  return { start, end, totalHeight: rowTop(count, rowHeight, lead), viewport, ensureVisible, scrollBy };
 }

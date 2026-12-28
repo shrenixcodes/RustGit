@@ -1,38 +1,40 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { ArrowLeftRight, GitBranch, GitCompare, GitFork } from "lucide-react";
+import { ArrowLeftRight } from "lucide-react";
 import { IconButton } from "../../components/Button";
-import { EmptyState } from "../../components/EmptyState";
 import { ErrorNotice } from "../../components/ErrorNotice";
-import { PageHeader } from "../../components/PageHeader";
+import { Input } from "../../components/Input";
+import { Field, Page, Section } from "../../components/Page";
 import { SegmentedControl, type SegmentOption } from "../../components/SegmentedControl";
 import { ipc, type IpcError } from "../../services/ipc";
-import { queryKeys, useRefs } from "../../services/queries";
-import type { CommitFile, Comparison, FileDiff, LogCommit, LogPage, RefEntry } from "../../services/types";
-import { formatAbsolute, formatRelative } from "../history/time";
-import { FileEntry, ReadOnlyDiff } from "../../thread/CommitFold";
+import { queryKeys, useRefs, useRepositoryStatus } from "../../services/queries";
+import type { BranchStatus, Comparison, FileDiff, LogCommit, LogPage, RefEntry } from "../../services/types";
 import { useUi } from "../../stores/ui";
 import { useWorkspace } from "../../stores/workspace";
+import { ChangedFiles, type ChangedFile } from "../../thread/ChangedFiles";
+import { ReadOnlyDiff } from "../../thread/ReadOnlyDiff";
+import { formatAbsolute, formatRelative, isoTime } from "../history/time";
 
 type Mode = "three" | "two";
 
 const MODES: readonly SegmentOption<Mode>[] = [
-  { value: "three", label: "Since they diverged" },
-  { value: "two", label: "Tree to tree" },
+  { value: "three", label: "Since they split" },
+  { value: "two", label: "As they are now" },
 ];
 
-/** Compare two revisions: commits on each side and the files that differ (R-16). */
+/** What the branch that others start from is usually called. */
+const MAIN_NAMES: readonly string[] = ["main", "master", "develop", "trunk"];
+/** Commits listed per side; the counts stay exact when there are more. */
+const COMMIT_LIST_LIMIT = 100;
+
+/** Two branches, tags or commits: what each has that the other does not, and the files that differ (R-16). */
 export function CompareView() {
   const repositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
+  if (repositoryId === null) return <Page title="Compare" note="Open a repository to compare its branches." />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="Compare" visible />
-      {repositoryId === null ? (
-        <p className="px-8 text-fg-muted">Open a repository to compare branches.</p>
-      ) : (
-        <Compare repositoryId={repositoryId} />
-      )}
-    </div>
+    <Page title="Compare" note="Shows what two branches, tags or commits do not have in common.">
+      <Compare repositoryId={repositoryId} />
+    </Page>
   );
 }
 
@@ -44,173 +46,74 @@ export function compareSummary(comparison: Comparison, base: string, head: strin
   return `${parts.join("; ")}.`;
 }
 
-function useComparison(repositoryId: number, base: string, head: string, mergeBase: boolean): UseQueryResult<Comparison, IpcError> {
-  return useQuery({
-    queryKey: [...queryKeys.refs(repositoryId), "compare", base, head, mergeBase],
-    queryFn: () => ipc.compareRevisions(repositoryId, base, head, mergeBase),
-    enabled: base !== "" && head !== "",
-  });
+/** Before anybody has chosen: the branch that is checked out, beside the main one or the one it follows. */
+export function suggestComparison(branch: BranchStatus | undefined, refs: readonly RefEntry[]): { base: string; head: string } {
+  const head: string = branch?.head ?? "";
+  const main: string | undefined = MAIN_NAMES.find((name) => name !== head && refs.some((entry) => entry.kind === "local" && entry.shortName === name));
+  return { base: main ?? branch?.upstream ?? "", head };
 }
 
 function Compare({ repositoryId }: { repositoryId: number }) {
   const request = useUi((state) => state.compare);
   const setCompare = useUi((state) => state.setCompare);
   const refs = useRefs(repositoryId);
+  const status = useRepositoryStatus(repositoryId);
   const [mode, setMode] = useState<Mode>("three");
-  const [openFiles, setOpenFiles] = useState<ReadonlySet<string>>(new Set());
-  const names: string[] = (refs.data?.refs ?? [])
-    .filter((entry: RefEntry) => !entry.shortName.endsWith("/HEAD"))
-    .map((entry: RefEntry) => entry.shortName);
-  const base: string = request?.base ?? "";
-  const head: string = request?.head ?? "";
+  const known: readonly RefEntry[] = (refs.data?.refs ?? []).filter((entry) => !entry.shortName.endsWith("/HEAD"));
+  const names: string[] = known.map((entry) => entry.shortName);
+  const { base, head } = request ?? suggestComparison(status.data?.branch, known);
   const mergeBase: boolean = mode === "three";
-  const comparison = useComparison(repositoryId, base, head, mergeBase);
-
-  const toggleFile = (path: string): void =>
-    setOpenFiles((current) => {
-      const next = new Set(current);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-
-  const allExpanded: boolean =
-    comparison.data !== undefined &&
-    comparison.data.files.length > 0 &&
-    comparison.data.files.every((file: CommitFile) => openFiles.has(file.path));
-
-  const set = (next: { base: string; head: string }): void => {
-    setOpenFiles(new Set());
-    setCompare(next);
-  };
+  const comparison: UseQueryResult<Comparison, IpcError> = useQuery({
+    queryKey: [...queryKeys.refs(repositoryId), "compare", base, head, mergeBase],
+    queryFn: () => ipc.compareRevisions(repositoryId, base, head, mergeBase),
+    enabled: base !== "" && head !== "",
+  });
+  const { data } = comparison;
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 sm:px-8 pb-8">
-      <div className="w-full max-w-[960px] space-y-5">
-        {/* Revision Selector Card */}
-        <div className="rounded-xl border border-border/80 bg-elevated/40 p-4 shadow-2xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-            <span className="flex items-center gap-2 font-medium text-xs text-fg">
-              <GitCompare className="size-3.5 text-accent" /> Compare revisions
-            </span>
-            <SegmentedControl label="Compare files" options={MODES} value={mode} onChange={setMode} />
-          </div>
-
-          <div className="flex flex-wrap items-end gap-3">
-            <RevisionField label="base" value={base} names={names} onChange={(value) => set({ base: value, head })} />
-            <div className="pb-1">
-              <IconButton label="Swap base and head" onClick={() => set({ base: head, head: base })} className="bg-canvas/80 border border-border/80">
-                <ArrowLeftRight aria-hidden className="size-3.5" />
-              </IconButton>
-            </div>
-            <RevisionField label="head" value={head} names={names} onChange={(value) => set({ base, head: value })} />
-          </div>
+    <>
+      <div>
+        <div className="flex items-end gap-2">
+          <RevisionField label="Base" value={base} names={names} onChange={(value) => setCompare({ base: value, head })} />
+          <IconButton label="Swap base and head" onClick={() => setCompare({ base: head, head: base })} className="mb-0.5">
+            <ArrowLeftRight aria-hidden className="size-4" />
+          </IconButton>
+          <RevisionField label="Head" value={head} names={names} onChange={(value) => setCompare({ base, head: value })} />
         </div>
-
         <datalist id="compare-revisions">
-          {names.map((name: string) => (
+          {names.map((name) => (
             <option key={name} value={name} />
           ))}
         </datalist>
-
-        {(base === "" || head === "") && (
-          <EmptyState
-            icon={GitFork}
-            title="Select revisions to compare"
-            description="Choose two branches, tags, or commit SHAs above to inspect commit history differences and file diffs."
-          />
-        )}
-
-        {comparison.isError && <ErrorNotice title="Could not compare" error={comparison.error} />}
-        {comparison.isPending && base !== "" && head !== "" && (
-          <p className="py-6 text-center text-sm text-fg-muted">Comparing {base} and {head}…</p>
-        )}
-
-        {comparison.data !== undefined && (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-border/80 bg-elevated/50 p-4 shadow-2xs">
-              <p role="status" className="font-medium text-xs text-fg leading-relaxed">
-                {compareSummary(comparison.data, base, head)}
-                {mergeBase && comparison.data.mergeBase === null && (
-                  <span className="block mt-1 text-fg-muted font-normal text-2xs">
-                    The histories are unrelated; files are compared with an empty tree.
-                  </span>
-                )}
-              </p>
-              <div className="mt-2.5 flex items-center gap-2 font-mono text-2xs">
-                {comparison.data.ahead > 0 && (
-                  <span className="rounded bg-accent/15 border border-accent/25 px-2 py-0.5 text-accent font-semibold">
-                    {comparison.data.ahead} ahead
-                  </span>
-                )}
-                {comparison.data.behind > 0 && (
-                  <span className="rounded bg-clay/15 border border-clay/25 px-2 py-0.5 text-clay-text font-semibold">
-                    {comparison.data.behind} behind
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {comparison.data.ahead > 0 && (
-              <CommitList
-                repositoryId={repositoryId}
-                range={`${comparison.data.base}..${comparison.data.head}`}
-                count={comparison.data.ahead}
-                title={`In ${head}, not in ${base}`}
-              />
-            )}
-            {comparison.data.behind > 0 && (
-              <CommitList
-                repositoryId={repositoryId}
-                range={`${comparison.data.head}..${comparison.data.base}`}
-                count={comparison.data.behind}
-                title={`In ${base}, not in ${head}`}
-              />
-            )}
-
-            {comparison.data.files.length === 0 ? (
-              <p className="text-center py-6 text-xs text-fg-muted">No file differences between these revisions.</p>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <p className="rg-label">
-                    {comparison.data.files.length} file{comparison.data.files.length === 1 ? "" : "s"} changed
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOpenFiles(allExpanded ? new Set() : new Set(comparison.data.files.map((file: CommitFile) => file.path)))
-                    }
-                    className="rounded-md border border-border/80 bg-canvas/60 px-2.5 py-1 font-sans text-xs font-medium text-accent hover:bg-hover hover:border-accent transition-all cursor-pointer shadow-2xs"
-                  >
-                    {allExpanded ? "Fold all" : "Expand all"}
-                  </button>
-                </div>
-                <ul aria-label="Changed files" className="space-y-2">
-                  {comparison.data.files.map((file: CommitFile) => (
-                    <FileEntry
-                      key={file.path}
-                      file={file}
-                      open={openFiles.has(file.path)}
-                      onToggle={() => toggleFile(file.path)}
-                      diff={() => (
-                        <CompareDiff
-                          repositoryId={repositoryId}
-                          base={comparison.data.base}
-                          head={comparison.data.head}
-                          mergeBase={mergeBase}
-                          file={file}
-                        />
-                      )}
-                    />
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-        )}
+        <div className="mt-4 flex min-h-7 flex-wrap items-center gap-x-4 gap-y-2">
+          <SegmentedControl label="Compare files" options={MODES} value={mode} onChange={setMode} />
+          <p role="status" className="min-w-0 text-fg-secondary">
+            {base === "" || head === "" ? (
+              "Fill in both sides to compare them."
+            ) : data !== undefined ? (
+              <>
+                {compareSummary(data, base, head)}
+                {mergeBase && data.mergeBase === null && " They have no commit in common, so every file counts as new."}
+              </>
+            ) : comparison.isPending ? (
+              <span className="rg-late">
+                Comparing {base} and {head}…
+              </span>
+            ) : null}
+          </p>
+        </div>
       </div>
-    </div>
+
+      {comparison.isError && <ErrorNotice title="Could not compare" error={comparison.error} />}
+
+      {data !== undefined && (
+        <>
+          {data.ahead > 0 && <CommitList repositoryId={repositoryId} range={`${data.base}..${data.head}`} count={data.ahead} title={`In ${head}, not in ${base}`} />}
+          {data.behind > 0 && <CommitList repositoryId={repositoryId} range={`${data.head}..${data.base}`} count={data.behind} title={`In ${base}, not in ${head}`} />}
+          <CompareFiles key={`${data.base} ${data.head} ${mergeBase}`} repositoryId={repositoryId} comparison={data} mergeBase={mergeBase} />
+        </>
+      )}
+    </>
   );
 }
 
@@ -226,90 +129,93 @@ function RevisionField({ label, value, names, onChange }: { label: string; value
     if (next !== value) onChange(next);
   };
   return (
-    <label className="block w-64 min-w-48 flex-1">
-      <span className="mb-1 block font-mono text-2xs text-fg-muted uppercase tracking-wider">{label}</span>
-      <div className="relative flex h-8 items-center gap-2 rounded-lg border border-border/80 bg-canvas/70 px-2.5 transition-all focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/30">
-        <GitBranch className="size-3.5 text-fg-muted shrink-0" />
-        <input
-          list="compare-revisions"
-          value={text}
-          placeholder="branch, tag or commit"
-          onChange={(event) => {
-            setText(event.target.value);
-            if (names.includes(event.target.value)) onChange(event.target.value);
-          }}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commit();
-          }}
-          className="h-full w-full bg-transparent font-mono text-xs text-fg outline-none placeholder:text-fg-muted"
-        />
-      </div>
-    </label>
+    <Field label={label} className="min-w-0 flex-1">
+      <Input
+        list="compare-revisions"
+        value={text}
+        placeholder="branch, tag or commit"
+        spellCheck={false}
+        onChange={(event) => {
+          setText(event.target.value);
+          if (names.includes(event.target.value)) onChange(event.target.value);
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit();
+        }}
+      />
+    </Field>
   );
 }
 
-function CompareDiff({
-  repositoryId,
-  base,
-  head,
-  mergeBase,
-  file,
-}: {
+function CompareFiles({ repositoryId, comparison, mergeBase }: { repositoryId: number; comparison: Comparison; mergeBase: boolean }) {
+  const { base, head, files } = comparison;
+  const diff = useCallback(
+    (file: ChangedFile, height: number) => <CompareDiff repositoryId={repositoryId} base={base} head={head} mergeBase={mergeBase} file={file} height={height} />,
+    [repositoryId, base, head, mergeBase],
+  );
+  return (
+    // Code goes up to the edge.
+    <div className="-mr-16 -ml-8">
+      <ChangedFiles files={files} diff={diff} />
+    </div>
+  );
+}
+
+interface CompareDiffProps {
   repositoryId: number;
   base: string;
   head: string;
   mergeBase: boolean;
-  file: CommitFile;
-}) {
+  file: ChangedFile;
+  height: number;
+}
+
+function CompareDiff({ repositoryId, base, head, mergeBase, file, height }: CompareDiffProps) {
   const diff: UseQueryResult<FileDiff, IpcError> = useQuery({
     // Resolved object ids: the diff never changes.
     queryKey: ["compare-diff", repositoryId, base, head, mergeBase, file.path],
-    queryFn: () => ipc.compareFileDiff({ id: repositoryId, base, head, mergeBase, path: file.path, originalPath: file.originalPath }),
+    queryFn: () => ipc.compareFileDiff({ id: repositoryId, base, head, mergeBase, path: file.path, originalPath: file.originalPath ?? null }),
     staleTime: Infinity,
+    gcTime: 60_000,
   });
-  return <ReadOnlyDiff diff={diff} />;
+  return <ReadOnlyDiff diff={diff} height={height} />;
 }
 
-/** Commits listed per side; the counts above stay exact when there are more. */
-const COMMIT_LIST_LIMIT = 100;
-
-/** The commits in `range` (`a..b`, resolved object ids), newest first. */
+/** The commits in `range` (`a..b`, resolved object ids), newest first. A click opens one in the history. */
 function CommitList({ repositoryId, range, count, title }: { repositoryId: number; range: string; count: number; title: string }) {
+  const reveal = useUi((state) => state.revealCommit);
   const commits = useQuery<LogPage, IpcError>({
     queryKey: [...queryKeys.refs(repositoryId), "compare-commits", range],
     queryFn: () => ipc.logPage({ id: repositoryId, revisions: [range], skip: 0, limit: COMMIT_LIST_LIMIT, search: null, since: null, until: null }),
     staleTime: 10_000,
   });
+  const hidden: number = count - (commits.data?.commits.length ?? 0);
   return (
-    <section aria-label={title} className="space-y-2">
-      <p className="rg-label">
-        {title} ({count})
-      </p>
-      {commits.isPending && <p className="text-xs text-fg-muted">Reading commits…</p>}
+    <Section title={title}>
+      {commits.isPending && <p className="rg-late text-fg-muted">Reading the commits…</p>}
       {commits.isError && <ErrorNotice title="Could not list the commits" error={commits.error} />}
       {commits.data !== undefined && (
-        <ul className="divide-y divide-divider/60 rounded-lg border border-border/70 bg-canvas/40">
+        <ul className="mt-1">
           {commits.data.commits.map((commit: LogCommit) => (
-            <li key={commit.oid} className="flex items-baseline gap-3 px-3 py-1.5 text-xs">
-              <span data-selectable className="shrink-0 font-mono text-accent">
-                {commit.oid.slice(0, 7)}
-              </span>
-              <span data-selectable className="min-w-0 flex-1 truncate text-fg" title={commit.summary}>
-                {commit.summary}
-              </span>
-              <span className="shrink-0 truncate text-2xs text-fg-muted" title={formatAbsolute(commit.authorTime)}>
-                {commit.authorName} · {formatRelative(commit.authorTime)}
-              </span>
+            <li key={commit.oid}>
+              <button
+                type="button"
+                title={`Open ${commit.oid.slice(0, 7)} in the history`}
+                onClick={() => reveal(commit.oid)}
+                className="-mx-3 flex h-8 w-[calc(100%+24px)] items-center gap-4 rounded-lg px-3 text-left transition-colors hover:bg-hover"
+              >
+                <span className="rg-row-title min-w-0 flex-1 truncate">{commit.summary === "" ? "(no message)" : commit.summary}</span>
+                <span className="max-w-40 shrink-0 truncate text-fg-muted">{commit.authorName}</span>
+                <time dateTime={isoTime(commit.authorTime)} title={formatAbsolute(commit.authorTime)} className="rg-figures w-28 shrink-0 truncate text-right text-fg-muted">
+                  {formatRelative(commit.authorTime)}
+                </time>
+              </button>
             </li>
           ))}
-          {count > commits.data.commits.length && (
-            <li className="px-3 py-1.5 text-2xs text-fg-muted">
-              and {count - commits.data.commits.length} more not listed here
-            </li>
-          )}
+          {hidden > 0 && <li className="py-1.5 text-fg-muted">and {hidden.toLocaleString("en")} more not listed here</li>}
         </ul>
       )}
-    </section>
+    </Section>
   );
 }

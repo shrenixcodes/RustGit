@@ -51,6 +51,7 @@ fn command_error(error: GithubError) -> CommandError {
     let kind: ErrorKind = match error {
         GithubError::Unauthorized | GithubError::Denied => ErrorKind::AuthenticationFailed,
         GithubError::Cancelled => ErrorKind::OperationCancelled,
+        GithubError::NameTaken(_) => ErrorKind::AlreadyExists,
         GithubError::Rejected(_) | GithubError::Expired => ErrorKind::InvalidRequest,
         _ => ErrorKind::Internal,
     };
@@ -74,7 +75,10 @@ pub struct SignInFinished {
 
 fn stored_token(github: &GithubState) -> CommandResult<String> {
     github.store.load().map_err(command_error)?.ok_or_else(|| {
-        CommandError::new(ErrorKind::AuthenticationFailed, "not signed in to GitHub")
+        CommandError::new(
+            ErrorKind::AuthenticationFailed,
+            "RustGit is not signed in to GitHub.",
+        )
     })
 }
 
@@ -125,7 +129,7 @@ pub async fn github_start_sign_in(
     let client_id: String = github.client_id.clone().ok_or_else(|| {
         CommandError::new(
             ErrorKind::InvalidRequest,
-            "this build has no GitHub OAuth client id (RUSTGIT_GITHUB_CLIENT_ID)",
+            "This build of RustGit cannot sign in with the browser. Use a token instead.",
         )
     })?;
     let cancelled: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
@@ -192,7 +196,7 @@ pub async fn github_save_pat(
     if !github::is_valid_token_shape(&trimmed) {
         return Err(CommandError::new(
             ErrorKind::InvalidRequest,
-            "the provided token does not match standard GitHub token formats",
+            "This does not look like a GitHub token. Tokens begin with ghp_ or github_pat_.",
         ));
     }
     let account = blocking(move || {

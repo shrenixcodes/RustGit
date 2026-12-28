@@ -2,15 +2,16 @@
 
 mod support;
 
-use rustgit_git_engine::history::{LogQuery, LogSearch, SearchField};
-use rustgit_git_engine::integrate::{ConflictSide, IntegrationOutcome, MergeStrategy};
+use rustgit_git_engine::compare::compare_revisions;
+use rustgit_git_engine::history::{LogPage, LogQuery, LogSearch};
+use rustgit_git_engine::integrate::{IntegrationOutcome, MergeStrategy};
 use rustgit_git_engine::refs::{CheckoutMode, HeadState, RefKind};
 use rustgit_git_engine::{
-    ChangeKind, GitError, InProgress, abort_operation, checkout_branch, cherry_pick,
-    commit_details, commit_file_diff, conflict_versions, continue_operation, create_branch,
-    delete_branch, list_refs, log_page, merge_branch, read_status, rebase_branch,
-    refresh_commit_graph, rename_branch, resolve_conflict, revert_commit, set_upstream,
-    skip_operation,
+    ChangeKind, ConflictResolution, GitError, InProgress, StatusSnapshot, TextEncoding,
+    abort_operation, checkout_branch, cherry_pick, commit_details, commit_file_diff,
+    conflict_versions, continue_operation, create_branch, delete_branch, list_refs, log_page,
+    merge_branch, read_status, rebase_branch, refresh_commit_graph, rename_branch,
+    resolve_conflict, revert_commit, set_upstream, skip_operation,
 };
 use support::TestRepo;
 
@@ -56,38 +57,47 @@ fn log_handles_unborn_branch_and_search() {
     assert!(empty.commits.is_empty());
 
     repo.commit_file("a.txt", "a\n", "Add feature [x]");
-    let target: String = repo.commit_file("b.txt", "b\n", "Fix bug");
-    let by_message = log_page(
-        &repo.git,
-        &repo.root(),
-        &LogQuery {
-            search: Some(LogSearch {
-                text: "feature [x]".to_owned(),
-                field: SearchField::Message,
-            }),
-            ..query(10)
-        },
-    )
-    .expect("search");
+    let target: String = repo.commit_file("b.txt", "b\n", "Fix bug in the feature");
+    repo.commit_file("c.txt", "c\n", "Paint the facade beige");
+    let search = |words: &[&str], author: Option<&str>| -> Vec<String> {
+        let page: LogPage = log_page(
+            &repo.git,
+            &repo.root(),
+            &LogQuery {
+                search: Some(LogSearch {
+                    words: words.iter().map(|word| (*word).to_owned()).collect(),
+                    author: author.map(str::to_owned),
+                }),
+                ..query(10)
+            },
+        )
+        .expect("search");
+        page.commits.into_iter().map(|c| c.summary).collect()
+    };
+    let author: String = repo.git_ok(&["log", "-1", "--format=%an"]);
+    let author: &str = author.trim();
+    assert_eq!(search(&["Feature [X]"], None), ["Add feature [x]"]);
     assert_eq!(
-        by_message.commits.len(),
-        1,
-        "fixed-string, case-insensitive"
+        search(&["feature", "bug"], None),
+        ["Fix bug in the feature"],
+        "every word, in any order"
     );
+    assert!(search(&["feature", "beige"], None).is_empty());
+    assert_eq!(
+        search(&["feature"], Some(&author.to_lowercase())).len(),
+        2,
+        "words and author together"
+    );
+    assert!(search(&["feature"], Some("nobody")).is_empty());
+    assert_eq!(search(&[], Some(author)).len(), 3);
 
-    let by_sha = log_page(
-        &repo.git,
-        &repo.root(),
-        &LogQuery {
-            search: Some(LogSearch {
-                text: target[..8].to_owned(),
-                field: SearchField::Sha,
-            }),
-            ..query(10)
-        },
-    )
-    .expect("sha");
-    assert_eq!(by_sha.commits[0].oid, target);
+    assert_eq!(search(&[&target[..8]], None), ["Fix bug in the feature"]);
+    assert_eq!(search(&["beige"], None), search(&["paint"], None), "a word");
+    assert_eq!(
+        search(&["facade"], None),
+        ["Paint the facade beige"],
+        "a word that could be an id but is none"
+    );
 
     let bad = log_page(
         &repo.git,
@@ -286,6 +296,10 @@ fn merge_outcomes() {
     let merged =
         merge_branch(&repo.git, &repo.root(), "feature", MergeStrategy::Default).expect("merge");
     assert_eq!(merged.outcome, IntegrationOutcome::Completed);
+    assert_eq!(
+        repo.git_ok(&["log", "-1", "--format=%s"]).trim(),
+        "Merge branch 'feature'"
+    );
     let again =
         merge_branch(&repo.git, &repo.root(), "feature", MergeStrategy::Default).expect("again");
     assert_eq!(again.outcome, IntegrationOutcome::UpToDate);
@@ -304,6 +318,19 @@ fn merge_outcomes() {
     )
     .expect("ff");
     assert_eq!(ff.outcome, IntegrationOutcome::FastForward);
+}
+
+/// Resolves `shared.txt` with what its versions say right now.
+fn resolve(repo: &TestRepo, resolution: ConflictResolution) -> StatusSnapshot {
+    let versions = conflict_versions(&repo.git, &repo.root(), "shared.txt").expect("versions");
+    resolve_conflict(
+        &repo.git,
+        &repo.root(),
+        "shared.txt",
+        &versions.working_id,
+        &resolution,
+    )
+    .expect("resolve")
 }
 
 #[test]
@@ -330,14 +357,13 @@ fn merge_conflict_resolution_and_continue() {
     let blocked = continue_operation(&repo.git, &repo.root()).expect("continue runs");
     assert_eq!(blocked.outcome, IntegrationOutcome::Conflicts);
 
-    resolve_conflict(
-        &repo.git,
-        &repo.root(),
-        "shared.txt",
-        Some("merged\n"),
-        None,
-    )
-    .expect("resolve");
+    resolve(
+        &repo,
+        ConflictResolution::Text {
+            content: "merged\n".to_owned(),
+            encoding: TextEncoding::Utf8,
+        },
+    );
     let done = continue_operation(&repo.git, &repo.root()).expect("continue");
     assert_eq!(done.outcome, IntegrationOutcome::Completed);
     assert_eq!(done.status.in_progress, InProgress::None);
@@ -376,14 +402,7 @@ fn rebase_with_conflict_take_side_and_continue() {
     let versions = conflict_versions(&repo.git, &repo.root(), "shared.txt").expect("versions");
     assert!(versions.ours_label.starts_with("Base being rebased onto"));
 
-    resolve_conflict(
-        &repo.git,
-        &repo.root(),
-        "shared.txt",
-        None,
-        Some(ConflictSide::Theirs),
-    )
-    .expect("take theirs");
+    resolve(&repo, ConflictResolution::Theirs);
     let done = continue_operation(&repo.git, &repo.root()).expect("continue");
     assert_eq!(done.outcome, IntegrationOutcome::Completed);
     assert_eq!(repo.read("shared.txt"), "feature\n");
@@ -406,6 +425,73 @@ fn cherry_pick_and_revert() {
     let reverted = revert_commit(&repo.git, &repo.root(), &head).expect("revert");
     assert_eq!(reverted.outcome, IntegrationOutcome::Completed);
     assert!(!repo.root().join("feature.txt").exists());
+}
+
+#[test]
+fn a_commit_whose_changes_are_there_already_is_no_open_question() {
+    let repo: TestRepo = diverged_repo(false);
+    let feature_commit: String = repo.git_ok(&["rev-parse", "feature"]).trim().to_owned();
+    cherry_pick(
+        &repo.git,
+        &repo.root(),
+        std::slice::from_ref(&feature_commit),
+    )
+    .expect("pick");
+    let head: String = repo.git_ok(&["rev-parse", "HEAD"]);
+    // Work that has nothing to do with it stays as it is.
+    repo.write("shared.txt", "not committed yet\n");
+    repo.write("new.txt", "new\n");
+
+    let again = cherry_pick(&repo.git, &repo.root(), &[feature_commit]).expect("pick again");
+    assert_eq!(again.outcome, IntegrationOutcome::UpToDate);
+    assert_eq!(again.status.in_progress, InProgress::None);
+    assert_eq!(repo.git_ok(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.read("shared.txt"), "not committed yet\n");
+    assert_eq!(repo.read("new.txt"), "new\n");
+
+    let reverted = revert_commit(&repo.git, &repo.root(), head.trim()).expect("revert");
+    assert_eq!(reverted.outcome, IntegrationOutcome::Completed);
+    let reverted_again = revert_commit(&repo.git, &repo.root(), head.trim()).expect("revert again");
+    assert_eq!(reverted_again.outcome, IntegrationOutcome::UpToDate);
+    assert_eq!(reverted_again.status.in_progress, InProgress::None);
+    assert_eq!(repo.read("shared.txt"), "not committed yet\n");
+}
+
+#[test]
+fn picking_several_commits_leaves_out_those_that_are_there_already() {
+    let repo: TestRepo = diverged_repo(false);
+    let first: String = repo.git_ok(&["rev-parse", "feature"]).trim().to_owned();
+    repo.git_ok(&["switch", "feature"]);
+    repo.commit_file("second.txt", "second\n", "second change");
+    let second: String = repo.git_ok(&["rev-parse", "HEAD"]).trim().to_owned();
+    repo.git_ok(&["switch", "main"]);
+    cherry_pick(&repo.git, &repo.root(), std::slice::from_ref(&first)).expect("pick");
+
+    let picked =
+        cherry_pick(&repo.git, &repo.root(), &[first.clone(), second.clone()]).expect("pick both");
+    assert_eq!(picked.outcome, IntegrationOutcome::Completed);
+    assert_eq!(repo.read("second.txt"), "second\n");
+    let picked_again =
+        cherry_pick(&repo.git, &repo.root(), &[first, second]).expect("pick both again");
+    assert_eq!(picked_again.outcome, IntegrationOutcome::UpToDate);
+    assert_eq!(picked_again.status.in_progress, InProgress::None);
+}
+
+#[test]
+fn a_pick_that_a_hook_refuses_stays_open() {
+    let repo: TestRepo = diverged_repo(false);
+    let feature_commit: String = repo.git_ok(&["rev-parse", "feature"]).trim().to_owned();
+    repo.write(".git/hooks/prepare-commit-msg", "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        repo.root().join(".git/hooks/prepare-commit-msg"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("make the hook runnable");
+    let picked = cherry_pick(&repo.git, &repo.root(), &[feature_commit]).expect("pick runs");
+    assert_eq!(picked.outcome, IntegrationOutcome::Conflicts);
+    assert_eq!(picked.status.in_progress, InProgress::CherryPicking);
+    assert!(repo.root().join("feature.txt").exists());
 }
 
 #[test]
@@ -433,14 +519,7 @@ fn delete_modify_conflict_can_keep_the_deletion() {
 
     let versions = conflict_versions(&repo.git, &repo.root(), "shared.txt").expect("versions");
     assert_eq!(versions.ours, None);
-    let status = resolve_conflict(
-        &repo.git,
-        &repo.root(),
-        "shared.txt",
-        None,
-        Some(ConflictSide::Ours),
-    )
-    .expect("keep the deletion");
+    let status = resolve(&repo, ConflictResolution::Ours);
     assert!(status.files.iter().all(|file| !file.conflicted));
     assert!(!repo.root().join("shared.txt").exists());
     let done = continue_operation(&repo.git, &repo.root()).expect("continue");
@@ -456,14 +535,7 @@ fn skip_drops_a_cherry_pick_that_resolved_to_nothing() {
     let head: String = repo.git_ok(&["rev-parse", "HEAD"]);
 
     // Keeping our side leaves the pick with nothing to commit.
-    resolve_conflict(
-        &repo.git,
-        &repo.root(),
-        "shared.txt",
-        None,
-        Some(ConflictSide::Ours),
-    )
-    .expect("take ours");
+    resolve(&repo, ConflictResolution::Ours);
     let skipped = skip_operation(&repo.git, &repo.root()).expect("skip");
     assert_eq!(skipped.status.in_progress, InProgress::None);
     assert_eq!(repo.git_ok(&["rev-parse", "HEAD"]), head);
@@ -595,4 +667,135 @@ fn log_cursor_pages_a_single_revision() {
     }
     oids.reverse();
     assert_eq!(seen, oids);
+}
+
+#[test]
+fn a_branch_wins_over_a_tag_of_the_same_name() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "base");
+    repo.git_ok(&["tag", "v1"]);
+    repo.git_ok(&["branch", "v1"]);
+    repo.git_ok(&["switch", "v1"]);
+    let tip: String = repo.commit_file("b.txt", "b\n", "work on the branch");
+    let refs = list_refs(&repo.git, &repo.root()).expect("refs");
+    assert!(
+        matches!(&refs.head, HeadState::Branch { name } if name == "v1"),
+        "{:?}",
+        refs.head
+    );
+
+    repo.git_ok(&["switch", "main"]);
+    let compared = compare_revisions(&repo.git, &repo.root(), "main", "v1", true).expect("compare");
+    assert_eq!(compared.head, tip);
+    repo.commit_file("c.txt", "c\n", "work on main");
+    let merged =
+        merge_branch(&repo.git, &repo.root(), "v1", MergeStrategy::Default).expect("merge");
+    assert_eq!(merged.outcome, IntegrationOutcome::Completed);
+    assert!(repo.root().join("b.txt").is_file());
+    assert_eq!(
+        repo.git_ok(&["log", "-1", "--format=%s"]).trim(),
+        "Merge branch 'heads/v1'"
+    );
+
+    repo.git_ok(&["reset", "--hard", "HEAD^1"]);
+    let rebased = rebase_branch(&repo.git, &repo.root(), "v1").expect("rebase");
+    assert_eq!(rebased.outcome, IntegrationOutcome::Completed);
+    assert_eq!(repo.git_ok(&["rev-parse", "HEAD^1"]).trim(), tip);
+}
+
+#[test]
+fn a_merge_that_a_hook_stops_says_what_the_hook_said() {
+    let repo: TestRepo = diverged_repo(false);
+    repo.write(
+        ".git/hooks/pre-merge-commit",
+        "#!/bin/sh\nfor i in 1 2 3 4 5 6 7 8 9; do echo \"test $i of 9 passed without a complaint\" >&2; done\necho 'the tests are red' >&2\nexit 1\n",
+    );
+    #[cfg(unix)]
+    std::fs::set_permissions(
+        repo.root().join(".git/hooks/pre-merge-commit"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .expect("make the hook runnable");
+    let stopped =
+        merge_branch(&repo.git, &repo.root(), "feature", MergeStrategy::Default).expect("runs");
+    assert_eq!(stopped.outcome, IntegrationOutcome::Conflicts);
+    assert_eq!(stopped.status.in_progress, InProgress::Merging);
+    assert!(stopped.conflicted.is_empty());
+    // What matters is at the end, and the beginning of a long story is left out.
+    let reason: String = stopped.reason.expect("a reason");
+    assert!(
+        reason.contains("the tests are red")
+            && reason.starts_with('…')
+            && !reason.contains("test 1 of 9"),
+        "{reason:?}"
+    );
+}
+
+#[test]
+fn a_rebase_that_a_new_file_stops_names_the_file() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "base");
+    repo.git_ok(&["switch", "-c", "feature"]);
+    repo.commit_file("one.txt", "1\n", "first");
+    repo.commit_file("two.txt", "2\n", "second");
+    repo.git_ok(&["switch", "main"]);
+    repo.commit_file("b.txt", "b\n", "on main");
+    repo.git_ok(&["switch", "feature"]);
+    // On this branch the file is gone again. The one that is there now is new,
+    // and in the way of the second step.
+    repo.git_ok(&["rm", "--quiet", "two.txt"]);
+    repo.git_ok(&["commit", "-m", "third"]);
+    repo.write("two.txt", "mine\n");
+
+    let stopped = rebase_branch(&repo.git, &repo.root(), "main").expect("runs");
+    assert_eq!(stopped.outcome, IntegrationOutcome::Conflicts);
+    assert_eq!(stopped.status.in_progress, InProgress::Rebasing);
+    assert!(stopped.conflicted.is_empty());
+    assert!(
+        stopped
+            .reason
+            .as_deref()
+            .is_some_and(|text: &str| text.contains("two.txt")),
+        "{:?}",
+        stopped.reason
+    );
+    assert_eq!(repo.read("two.txt"), "mine\n");
+}
+
+#[test]
+fn a_commit_that_is_called_up_to_date_is_picked_all_the_same() {
+    let repo: TestRepo = TestRepo::new();
+    repo.commit_file("a.txt", "a\n", "initial");
+    repo.git_ok(&["switch", "-c", "topic"]);
+    let oid: String = repo.commit_file("b.txt", "b\n", "Fast-forward: keep it up to date");
+    repo.git_ok(&["switch", "main"]);
+
+    let picked = cherry_pick(&repo.git, &repo.root(), &[oid]).expect("pick");
+    assert_eq!(picked.outcome, IntegrationOutcome::Completed);
+}
+
+#[test]
+fn a_refusal_names_the_changes_that_are_in_the_way() {
+    let repo: TestRepo = diverged_repo(false);
+    let topic: String = repo
+        .git_ok(&["rev-parse", "refs/heads/feature"])
+        .trim()
+        .to_owned();
+    let named = |result: rustgit_git_engine::GitResult<_>| match result {
+        Err(GitError::WouldOverwriteChanges(paths)) => paths,
+        other => panic!("not refused because of changes: {other:?}"),
+    };
+    repo.commit_file("staged.txt", "1\n", "a file");
+    repo.commit_file("edited.txt", "1\n", "another file");
+    repo.write("staged.txt", "2\n");
+    repo.git_ok(&["add", "staged.txt"]);
+    repo.write("edited.txt", "2\n");
+    repo.write("new.txt", "never committed\n");
+
+    let pick = cherry_pick(&repo.git, &repo.root(), std::slice::from_ref(&topic));
+    assert_eq!(named(pick), ["staged.txt"]);
+    let merge = merge_branch(&repo.git, &repo.root(), "feature", MergeStrategy::Default);
+    assert_eq!(named(merge), ["staged.txt"]);
+    let rebase = rebase_branch(&repo.git, &repo.root(), "feature");
+    assert_eq!(named(rebase), ["edited.txt", "staged.txt"]);
 }

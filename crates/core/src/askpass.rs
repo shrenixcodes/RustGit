@@ -24,6 +24,8 @@ pub const ADDRESS_VARIABLE: &str = "RUSTGIT_ASKPASS_ADDR";
 pub const TOKEN_VARIABLE: &str = "RUSTGIT_ASKPASS_TOKEN";
 
 const MAX_LINE: u64 = 8 * 1024;
+/// Stands for a line break inside a prompt, which is one line on the wire.
+const LINE_BREAK: char = '\u{1e}';
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Payload of the `credential-requested` event. The prompt has any
@@ -161,7 +163,7 @@ fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io
     stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream.try_clone()?);
     let token: String = read_line(&mut reader)?;
-    let prompt: String = read_line(&mut reader)?;
+    let prompt: String = read_line(&mut reader)?.replace(LINE_BREAK, "\n");
     let mut stream: TcpStream = stream;
     if token != expected_token {
         return stream.write_all(b"CANCEL\n");
@@ -178,7 +180,9 @@ fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io
 /// Asks the broker at `address`; `Ok(None)` when the user declined.
 pub fn ask(address: &str, token: &str, prompt: &str) -> io::Result<Option<String>> {
     let mut stream: TcpStream = TcpStream::connect(address)?;
-    let prompt: String = prompt.replace(['\r', '\n'], " ");
+    let prompt: String = prompt
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], &LINE_BREAK.to_string());
     stream.write_all(format!("{token}\n{prompt}\n").as_bytes())?;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream);
     if read_line(&mut reader)? != "OK" {
@@ -254,6 +258,22 @@ mod tests {
         let broker: AskpassBroker = broker(Some("secret"));
         let answer = ask(&broker.address.to_string(), "not-the-token", "Password: ");
         assert_eq!(answer.expect("asks"), None);
+    }
+
+    #[test]
+    fn a_question_of_several_lines_keeps_them() {
+        let (sender, receiver) = mpsc::channel();
+        let broker: AskpassBroker = AskpassBroker::start(Arc::new(move |prompt: &str| {
+            sender.send(prompt.to_owned()).expect("received");
+            None
+        }))
+        .expect("broker starts");
+        let question: &str = "The authenticity of host 'x' can't be established.\r\nED25519 key.\n";
+        ask(&broker.address.to_string(), &broker.token, question).expect("asks");
+        assert_eq!(
+            receiver.recv().expect("prompt"),
+            "The authenticity of host 'x' can't be established.\nED25519 key.\n"
+        );
     }
 
     #[test]

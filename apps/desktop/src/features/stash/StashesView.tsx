@@ -1,29 +1,30 @@
-import { useState, type FormEvent } from "react";
-import { Archive, ChevronRight, FileCode, Plus, Trash2, ArrowUpFromLine } from "lucide-react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "../../components/Button";
+import { Checkbox } from "../../components/Checkbox";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Input } from "../../components/Input";
-import { PageHeader } from "../../components/PageHeader";
+import { Page, Section } from "../../components/Page";
 import { useRepositoryStatus } from "../../services/queries";
 import { useStashDetails, useStashes, useStashFileDiff, useStashOperation, type StashOutcome } from "../../services/repositoryQueries";
-import { ReadOnlyDiff } from "../../thread/CommitFold";
-import type { StashEntry, StashFile } from "../../services/types";
-import { useWorkspace } from "../../stores/workspace";
+import type { FileStatus, IntegrationResult, StashEntry } from "../../services/types";
+import { notify } from "../../stores/notices";
+import { useUi } from "../../stores/ui";
+import { LOOSE_END, useWorkspace } from "../../stores/workspace";
+import { ChangedFiles, type ChangedFile } from "../../thread/ChangedFiles";
+import { ReadOnlyDiff } from "../../thread/ReadOnlyDiff";
+import { formatAbsolute, formatRelative, isoTime } from "../history/time";
 
-/** Shelve and restore work: create a stash, inspect its files, apply, pop or drop it. */
+/** Uncommitted changes that were put aside. */
 export function StashesView() {
   const repositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
+  if (repositoryId === null) return <Page title="Stash" note="Open a repository to put changes aside in it." />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="Stash" visible />
-      {repositoryId === null ? (
-        <p className="px-8 text-fg-muted">Open a repository to use the stash.</p>
-      ) : (
-        <StashList repositoryId={repositoryId} />
-      )}
-    </div>
+    <Page title="Stash" note="Puts uncommitted changes aside, so that you can work on something else and bring them back later.">
+      <StashList repositoryId={repositoryId} />
+    </Page>
   );
 }
 
@@ -31,247 +32,190 @@ export function stashLabel(entry: StashEntry): string {
   return `stash@{${entry.index}}`;
 }
 
-export function outcomeMessage(outcome: StashOutcome): string | null {
-  if (outcome.kind !== "integration") return null;
-  return outcome.result.outcome === "conflicts"
-    ? `Applied with conflicts in ${outcome.result.conflicted.length} file(s). Resolve them at the loose end; the stash was kept.`
-    : "Applied to the working tree.";
+/** What Git wrote into a stash, in words: "On main: tweak" was called "tweak" by someone, "WIP on main: 1a2b3c4 Fix x" by nobody. */
+export function describeStash(message: string): { title: string; branch: string | null } {
+  const own: RegExpExecArray | null = /^On ([^:]+): (.+)$/s.exec(message);
+  if (own !== null) return { title: own[2] as string, branch: own[1] as string };
+  const wip: RegExpExecArray | null = /^WIP on ([^:]+): [0-9a-f]{7,40} (.+)$/s.exec(message);
+  if (wip !== null) return { title: `Changes on top of “${wip[2]}”`, branch: wip[1] as string };
+  return { title: message, branch: null };
 }
+
+/** What became of a stash that was brought back. */
+export function describeRestored({ outcome, conflicted, reason }: IntegrationResult, removed: boolean): string {
+  if (outcome === "conflicts") return `The stash is back, but ${conflicted.length === 1 ? "1 file has" : `${conflicted.length} files have`} conflicts. It also stays in the list.`;
+  if (!removed) return "The stashed changes are back. They also stay in the stash.";
+  return reason === null ? "The stashed changes are back." : "The stashed changes are back, but what was staged is not staged again. The stash stays in the list, so that nothing is lost.";
+}
+
+const files = (count: number): string => (count === 1 ? "1 file" : `${count.toLocaleString("en")} files`);
 
 function StashList({ repositoryId }: { repositoryId: number }) {
   const stashes = useStashes(repositoryId);
   const status = useRepositoryStatus(repositoryId);
   const operation = useStashOperation(repositoryId);
-  const [message, setMessage] = useState<string>("" );
-  const [includeUntracked, setIncludeUntracked] = useState<boolean>(false);
+  const [message, setMessage] = useState<string>("");
+  const changed: readonly FileStatus[] = status.data?.files ?? [];
+  const isNew = (file: FileStatus): boolean => file.unstaged === "untracked" && file.staged === null;
+  const newFiles: number = changed.filter(isNew).reduce((sum, file) => sum + (file.untrackedCount ?? 1), 0);
+  const known: number = changed.length - changed.filter(isNew).length;
+  // New files are what is forgotten most easily, so they come along unless somebody says otherwise.
+  const [withNew, setWithNew] = useState<boolean>(true);
+  const count: number = known + (withNew ? newFiles : 0);
   const [open, setOpen] = useState<string | null>(null);
-  const [dropping, setDropping] = useState<StashEntry | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const hasChanges: boolean = (status.data?.files.length ?? 0) > 0;
+  const [deleting, setDeleting] = useState<StashEntry | null>(null);
+  const [done, setDone] = useState<string | null>(null);
 
   const create = (event: FormEvent): void => {
     event.preventDefault();
-    setNotice(null);
+    if (count === 0 || operation.isPending) return;
+    setDone(null);
+    const text: string = `Stashed ${files(count)}.${!withNew && newFiles > 0 ? ` ${files(newFiles).replace("file", "new file")} stayed where ${newFiles === 1 ? "it is" : "they are"}.` : ""}`;
     operation.mutate(
-      { kind: "create", message: message.trim() === "" ? null : message.trim(), includeUntracked },
-      { onSuccess: () => setMessage("") },
+      { kind: "create", message: message.trim() === "" ? null : message.trim(), includeUntracked: withNew && newFiles > 0 },
+      {
+        onSuccess: () => {
+          setMessage("");
+          setDone(text);
+        },
+      },
     );
   };
 
-  const apply = (entry: StashEntry, pop: boolean): void => {
-    setNotice(null);
+  /** Back to the changes: that is where one goes on with them. */
+  const restore = (entry: StashEntry, remove: boolean): void => {
+    setDone(null);
     operation.mutate(
-      { kind: "apply", oid: entry.oid, pop, label: stashLabel(entry) },
-      { onSuccess: (outcome: StashOutcome) => setNotice(outcomeMessage(outcome)) },
+      { kind: "apply", oid: entry.oid, pop: remove, label: stashLabel(entry) },
+      {
+        onSuccess: (outcome: StashOutcome) => {
+          if (outcome.kind !== "integration") return;
+          useUi.getState().setSheet(null);
+          useWorkspace.getState().unfold(LOOSE_END);
+          const { outcome: end, reason } = outcome.result;
+          notify(describeRestored(outcome.result, remove), { tone: end === "conflicts" || (remove && reason !== null) ? "attention" : "done" });
+        },
+      },
     );
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 sm:px-8 pb-8">
-      <div className="w-full max-w-[960px] space-y-6">
-        {/* Create Stash Card */}
-        <div className="rounded-xl border border-border/80 bg-elevated/40 p-5 shadow-2xs">
-          <h3 className="mb-3 flex items-center gap-2 font-medium text-xs text-fg">
-            <Archive className="size-3.5 text-accent" /> Stash working changes
-          </h3>
-          <form onSubmit={create} aria-label="Stash changes" className="space-y-3">
-            <div className="flex flex-wrap items-end gap-3">
-              <div className="min-w-64 flex-1">
-                <span className="mb-1 block font-mono text-2xs text-fg-muted">Message (optional)</span>
-                <Input
-                  value={message}
-                  onChange={(event) => setMessage(event.target.value)}
-                  placeholder="WIP: feature description"
-                />
-              </div>
-              <Button type="submit" variant="primary" disabled={!hasChanges || operation.isPending}>
-                <Plus className="size-3.5 mr-1" />
-                Stash changes
-              </Button>
-            </div>
-            <div className="flex items-center justify-between text-xs">
-              <label className="flex items-center gap-2 text-fg-secondary cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={includeUntracked}
-                  onChange={(event) => setIncludeUntracked(event.target.checked)}
-                  className="rounded border-border text-accent focus:ring-accent"
-                />
-                <span>Include untracked files in stash</span>
-              </label>
-              {!hasChanges && status.isSuccess && (
-                <span className="font-mono text-2xs text-fg-muted">Working tree is clean; nothing to stash</span>
-              )}
-            </div>
-          </form>
+    <>
+      <form onSubmit={create} aria-label="Stash changes">
+        <div className="flex max-w-[720px] gap-2">
+          <Input value={message} onChange={(event) => setMessage(event.target.value)} aria-label="Name of the stash" placeholder="What are these changes? (optional)" className="flex-1" />
+          <Button type="submit" variant="primary" disabled={count === 0 || operation.isPending} className="h-8">
+            {count === 0 ? "Stash changes" : `Stash ${files(count)}`}
+          </Button>
         </div>
+        <div className="mt-2 flex min-h-7 items-center gap-4 text-fg-muted">
+          {newFiles > 0 && (
+            <Checkbox checked={withNew} onChange={setWithNew} className="text-fg-secondary">
+              Include {newFiles === 1 ? "1 new file" : `${newFiles.toLocaleString("en")} new files`}
+            </Checkbox>
+          )}
+          {status.isSuccess && count === 0 && <span>{newFiles > 0 ? "Only new files are left, and they are not included." : "Nothing to stash: everything is committed."}</span>}
+          <span role="status" className="text-success">
+            {done}
+          </span>
+        </div>
+      </form>
 
-        {notice !== null && (
-          <div role="status" className="rounded-lg border border-accent/30 bg-accent/10 p-3 text-xs text-fg font-medium">
-            {notice}
-          </div>
-        )}
-        {operation.error !== null && <ErrorNotice title="Git did not change the stash" error={operation.error} />}
-        {stashes.isError && <ErrorNotice title="Could not list stashes" error={stashes.error} />}
+      {operation.error !== null && <ErrorNotice title="Git did not change the stash" error={operation.error} />}
+      {stashes.isError && <ErrorNotice title="Could not read the stash" error={stashes.error} />}
+      {stashes.data?.length === 0 && <EmptyState title="Nothing is put aside" description="Stashed changes wait here until you bring them back, on this branch or on another one." className="px-0" />}
 
-        {stashes.data?.length === 0 && (
-          <EmptyState
-            icon={Archive}
-            title="No stashed changes"
-            description="Use stash to temporarily shelve your uncommitted work when you need to switch branches or pull upstream changes."
-          />
-        )}
+      {stashes.data !== undefined && stashes.data.length > 0 && (
+        <Section title={stashes.data.length === 1 ? "1 stash" : `${stashes.data.length} stashes`}>
+          <ul className="-mx-3 mt-1">
+            {stashes.data.map((entry) => (
+              <Entry
+                key={entry.oid}
+                repositoryId={repositoryId}
+                entry={entry}
+                open={open === entry.oid}
+                busy={operation.isPending}
+                onToggle={() => setOpen(open === entry.oid ? null : entry.oid)}
+                onRestore={(remove) => restore(entry, remove)}
+                onDelete={() => setDeleting(entry)}
+              />
+            ))}
+          </ul>
+        </Section>
+      )}
 
-        {stashes.data !== undefined && stashes.data.length > 0 && (
-          <div className="space-y-3">
-            <h2 className="rg-label">Saved stashes ({stashes.data.length})</h2>
-            <div className="grid gap-3">
-              {stashes.data.map((entry: StashEntry) => {
-                const isOpen = open === entry.oid;
-                return (
-                  <div
-                    key={entry.oid}
-                    className="group rounded-xl border border-border/80 bg-elevated/50 p-4 shadow-2xs transition-all hover:border-border-control hover:bg-elevated/70"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        aria-expanded={isOpen}
-                        onClick={() => setOpen(isOpen ? null : entry.oid)}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none"
-                      >
-                        <ChevronRight
-                          aria-hidden
-                          className={`size-4 shrink-0 transition-transform duration-150 ${
-                            isOpen ? "rotate-90 text-accent" : "text-fg-muted group-hover:text-fg"
-                          }`}
-                        />
-                        <span className="shrink-0 rounded bg-indigo/15 border border-indigo/25 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-text">
-                          {stashLabel(entry)}
-                        </span>
-                        <span className="min-w-0 truncate text-xs font-medium text-fg">{entry.message}</span>
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-2xs text-fg-muted tabular-nums">
-                          {new Date(entry.createdAt * 1000).toLocaleString()}
-                        </span>
-                        <div className="flex items-center gap-1 border-l border-divider pl-2">
-                          <Button
-                            variant="ghost"
-                            disabled={operation.isPending}
-                            onClick={() => apply(entry, false)}
-                            title="Apply changes to working tree and keep stash"
-                            className="h-7 text-xs"
-                          >
-                            Apply
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            disabled={operation.isPending}
-                            onClick={() => apply(entry, true)}
-                            title="Apply changes and drop this stash"
-                            className="h-7 text-xs text-accent"
-                          >
-                            <ArrowUpFromLine className="size-3 mr-1" />
-                            Pop
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            disabled={operation.isPending}
-                            onClick={() => setDropping(entry)}
-                            title="Delete this stash permanently"
-                            className="h-7 text-xs text-danger/80 hover:bg-danger/10 hover:text-danger"
-                          >
-                            <Trash2 className="size-3 mr-1" />
-                            Drop…
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {isOpen && (
-                      <div className="rg-fold-anim mt-3.5 border-t border-divider/80 pt-3">
-                        <StashFiles repositoryId={repositoryId} oid={entry.oid} />
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {dropping !== null && (
+      {deleting !== null && (
         <ConfirmDialog
-          title={`Drop ${stashLabel(dropping)}?`}
-          confirmLabel="Drop stash"
+          title="Delete this stash?"
+          confirmLabel="Delete stash"
           destructive
           busy={operation.isPending}
-          onCancel={() => setDropping(null)}
-          onConfirm={() =>
-            operation.mutate({ kind: "drop", oid: dropping.oid, label: stashLabel(dropping) }, { onSettled: () => setDropping(null) })
-          }
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => operation.mutate({ kind: "drop", oid: deleting.oid, label: stashLabel(deleting) }, { onSettled: () => setDeleting(null) })}
         >
-          <p>
-            Deletes “{dropping.message}”. Its changes are not applied anywhere; Git can only recover it from unreachable objects
-            until they are garbage collected.
-          </p>
+          <p>“{describeStash(deleting.message).title}” is not brought back anywhere, and RustGit cannot restore it afterwards.</p>
         </ConfirmDialog>
       )}
-    </div>
+    </>
+  );
+}
+
+interface EntryProps {
+  repositoryId: number;
+  entry: StashEntry;
+  open: boolean;
+  busy: boolean;
+  onToggle: () => void;
+  onRestore: (remove: boolean) => void;
+  onDelete: () => void;
+}
+
+function Entry({ repositoryId, entry, open, busy, onToggle, onRestore, onDelete }: EntryProps) {
+  const { title, branch } = describeStash(entry.message);
+  return (
+    <li>
+      <div className="group/entry flex items-center rounded-lg pr-2 transition-colors hover:bg-hover">
+        <button type="button" aria-expanded={open} title={`${stashLabel(entry)}: ${entry.message}`} onClick={onToggle} className="flex h-10 min-w-0 flex-1 items-center gap-3 rounded-lg pl-3 text-left">
+          <ChevronDown aria-hidden className={`size-4 shrink-0 text-fg-muted transition-transform ${open ? "rotate-180" : ""}`} />
+          <span className="rg-row-title min-w-0 truncate">{title}</span>
+          {branch !== null && <span className="max-w-48 shrink-0 truncate text-fg-muted">on {branch}</span>}
+        </button>
+        <time dateTime={isoTime(entry.createdAt)} title={formatAbsolute(entry.createdAt)} className="rg-figures shrink-0 px-3 text-fg-muted">
+          {formatRelative(entry.createdAt)}
+        </time>
+        <Button variant="text" disabled={busy} title="Brings the changes back and takes them off this list (git stash pop)" onClick={() => onRestore(true)}>
+          Restore
+        </Button>
+        <Button variant="text" disabled={busy} title="Brings the changes back and keeps them here as well (git stash apply)" onClick={() => onRestore(false)}>
+          Apply
+        </Button>
+        <Button variant="danger-text" disabled={busy} title="Throws the changes away (git stash drop)" onClick={onDelete}>
+          Delete…
+        </Button>
+      </div>
+      {open && (
+        <div className="pt-1 pb-6">
+          <StashFiles repositoryId={repositoryId} oid={entry.oid} />
+        </div>
+      )}
+    </li>
   );
 }
 
 function StashFiles({ repositoryId, oid }: { repositoryId: number; oid: string }) {
   const details = useStashDetails(repositoryId, oid);
-  // One file's diff at a time, read only when asked for.
-  const [openPath, setOpenPath] = useState<string | null>(null);
-  if (details.isPending) return <p className="pl-4 text-xs text-fg-muted">Reading the stash…</p>;
+  const files: readonly ChangedFile[] = useMemo(() => (details.data?.files ?? []).map((file) => ({ path: file.path, kind: file.untracked ? "untracked" : file.kind })), [details.data]);
+  const diff = useCallback((file: ChangedFile, height: number) => <StashFileDiff repositoryId={repositoryId} oid={oid} path={file.path} height={height} />, [repositoryId, oid]);
+  if (details.isPending) return <p className="rg-late px-3 text-fg-muted">Reading the stash…</p>;
   if (details.isError) return <ErrorNotice title="Could not read the stash" error={details.error} />;
   return (
-    <div className="space-y-1.5 pl-2 font-mono text-xs">
-      <div className="text-2xs font-semibold text-fg-muted tracking-wider uppercase mb-2">
-        {details.data.files.length} file{details.data.files.length === 1 ? "" : "s"} in stash:
-      </div>
-      <ul aria-label="Files in the stash" className="space-y-1 rounded-lg border border-border/60 bg-canvas/60 p-2.5">
-        {details.data.files.map((file: StashFile) => {
-          const open: boolean = openPath === file.path;
-          return (
-            <li key={file.path} className="py-0.5">
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => setOpenPath(open ? null : file.path)}
-                title={open ? "Hide the diff" : "Show the diff"}
-                className="flex w-full items-center gap-2.5 rounded text-left hover:bg-hover"
-              >
-                <ChevronRight
-                  aria-hidden
-                  className={`size-3 shrink-0 transition-transform duration-150 ${open ? "rotate-90 text-accent" : "text-fg-muted"}`}
-                />
-                <FileCode aria-hidden className="size-3 shrink-0 text-fg-muted" />
-                <span className={`w-16 shrink-0 text-2xs font-semibold ${file.untracked ? "text-moss" : "text-accent"}`}>
-                  {file.untracked ? "untracked" : file.kind}
-                </span>
-                <span data-selectable className="min-w-0 truncate text-fg-secondary">
-                  {file.path}
-                </span>
-              </button>
-              {open && (
-                <div className="rg-fold-anim mt-1">
-                  <StashFileDiff repositoryId={repositoryId} oid={oid} path={file.path} />
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+    // Code goes up to the edge of the page.
+    <div className="-mr-13 -ml-5">
+      <ChangedFiles files={files} diff={diff} />
     </div>
   );
 }
 
-function StashFileDiff({ repositoryId, oid, path }: { repositoryId: number; oid: string; path: string }) {
-  return <ReadOnlyDiff diff={useStashFileDiff(repositoryId, oid, path, 3)} />;
+function StashFileDiff({ repositoryId, oid, path, height }: { repositoryId: number; oid: string; path: string; height: number }) {
+  return <ReadOnlyDiff diff={useStashFileDiff(repositoryId, oid, path, 3)} height={height} />;
 }

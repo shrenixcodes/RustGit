@@ -1,14 +1,14 @@
 # Frontend ↔ backend map
 
-Which backend contract each UI surface depends on. UI behavior is specified
-by the UI session in `docs/INTERACTION_SPEC.md` (UI branch); this file only
+Which backend contract each UI surface depends on. How the interface looks and
+behaves is described in [`docs/DESIGN.md`](../DESIGN.md); this file only
 records the dependencies. Contract details: `API_CONTRACT.md`.
 
 | UI surface                        | Commands / events                                                   | Contract status |
 | --------------------------------- | ------------------------------------------------------------------- | --------------- |
 | Repository list, add, create      | `list_repositories`, `add_repository`, `init_repository`, `set_repository_pinned`, `remove_repository` | IMPLEMENTED |
 | Open repository                   | `open_repository`                                                   | IMPLEMENTED     |
-| Overview / operation shelf status | `repository_status`                                                 | IMPLEMENTED     |
+| Top bar and status line           | `repository_status`, `list_refs`                                    | IMPLEMENTED     |
 | Settings: theme, Git info         | `get_settings`, `set_theme`, `git_info`                             | IMPLEMENTED     |
 | Changes file list                 | `repository_status`                                                 | IMPLEMENTED     |
 | Stage / unstage file, group       | `stage_paths`, `unstage_paths`, `stage_all`, `unstage_all`          | IMPLEMENTED     |
@@ -21,12 +21,13 @@ records the dependencies. Contract details: `API_CONTRACT.md`.
 | Activity panel (command log)      | `command_history`                                                   | IMPLEMENTED     |
 | Automatic refresh                 | `watch_repository`, `unwatch_repository`, event `repository-changed` | IMPLEMENTED    |
 | History graph and log search      | `log_page`, `list_refs` (labels)                                    | IMPLEMENTED     |
-| Commit inspector                  | `commit_details`, `commit_file_diff`                                | IMPLEMENTED     |
-| Branches workspace                | `list_refs`, `create_branch`, `checkout_branch`, `rename_branch`, `delete_branch`, `set_upstream` | IMPLEMENTED |
-| Merge / rebase / cherry-pick / revert | `merge_branch`, `rebase_branch`, `cherry_pick`, `revert_commit`, `continue_operation`, `abort_operation` | IMPLEMENTED |
-| Conflict workspace                | `conflict_versions`, `resolve_conflict`                             | IMPLEMENTED     |
+| Commit in the thread              | `commit_details`, `commit_file_diff`                                | IMPLEMENTED     |
+| Compare                           | `compare_revisions`, `compare_file_diff`                            | IMPLEMENTED     |
+| Branch popover, map, branch menus | `list_refs`, `create_branch`, `checkout_branch`, `rename_branch`, `delete_branch`, `set_upstream` | IMPLEMENTED |
+| Merge / rebase / cherry-pick / revert | `merge_branch`, `rebase_branch`, `cherry_pick`, `revert_commit`, `continue_operation`, `skip_operation`, `abort_operation` | IMPLEMENTED |
+| Conflict view                     | `conflict_versions`, `resolve_conflict`, `reopen_conflict`          | IMPLEMENTED     |
 | Remotes                           | `list_remotes`, `add_remote`, `set_remote_url`, `remove_remote`     | IMPLEMENTED     |
-| Fetch / pull / push / clone, operation shelf | `start_*`, `cancel_operation`, events `operation-progress`, `operation-finished` | IMPLEMENTED |
+| Fetch / pull / push / clone, status line | `start_*`, `cancel_operation`, events `operation-progress`, `operation-finished` | IMPLEMENTED |
 | Stashes                           | `list_stashes`, `create_stash`, `apply_stash`, `drop_stash`, `stash_details`, `stash_file_diff` | IMPLEMENTED |
 | Worktrees                         | `list_worktrees`, `add_worktree`, `remove_worktree`, `prune_worktrees` | IMPLEMENTED  |
 | GitHub account and repositories   | `github_status`, sign-in and repository commands in `ipc.ts`         | IMPLEMENTED |

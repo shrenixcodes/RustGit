@@ -1,33 +1,30 @@
 import { useState, type FormEvent } from "react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, GitBranch, Plus, Scissors, Trash2 } from "lucide-react";
 import { Button } from "../../components/Button";
+import { Checkbox } from "../../components/Checkbox";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { CopyButton } from "../../components/CopyButton";
 import { ErrorNotice } from "../../components/ErrorNotice";
+import { FolderField } from "../../components/FolderField";
 import { Input } from "../../components/Input";
-import { PageHeader } from "../../components/PageHeader";
-import { useAddRepository } from "../../services/queries";
+import { Field, Page, Section } from "../../components/Page";
+import { PathText } from "../../components/PathText";
+import { SegmentedControl, type SegmentOption } from "../../components/SegmentedControl";
+import { useRefs } from "../../services/queries";
 import { useWorktreeOperation, useWorktrees } from "../../services/repositoryQueries";
-import type { RepositoryEntry, Worktree } from "../../services/types";
-import { useUi } from "../../stores/ui";
+import type { Worktree } from "../../services/types";
 import { useWorkspace } from "../../stores/workspace";
+import { useRepositoryActions } from "../repositories/useRepositoryActions";
 
 /** Linked working trees: add one on a branch, open it as a repository, remove or prune them. */
 export function WorktreesView() {
   const repositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
+  if (repositoryId === null) return <Page title="Worktrees" note="Open a repository to work in several of its branches at once." />;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <PageHeader title="Worktrees" visible />
-      {repositoryId === null ? (
-        <p className="px-8 text-fg-muted">Open a repository to manage its worktrees.</p>
-      ) : (
-        <WorktreeList repositoryId={repositoryId} />
-      )}
-    </div>
+    <Page title="Worktrees" note="More folders of the same repository, each with its own branch checked out. So you can work in two branches at once without switching.">
+      <WorktreeList repositoryId={repositoryId} />
+    </Page>
   );
 }
-
-type BranchMode = "new" | "existing" | "detached";
 
 export function worktreeTitle(worktree: Worktree): string {
   if (worktree.bare) return "bare";
@@ -35,33 +32,46 @@ export function worktreeTitle(worktree: Worktree): string {
   return worktree.branch.replace(/^refs\/heads\//, "");
 }
 
+/** The same folder, however its path is written. */
+const samePath = (a: string, b: string): boolean => {
+  const plain = (path: string): string => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  return plain(a) === plain(b);
+};
+
+type BranchMode = "new" | "existing" | "detached";
+
+const MODES: readonly SegmentOption<BranchMode>[] = [
+  { value: "new", label: "New branch" },
+  { value: "existing", label: "Existing branch" },
+  { value: "detached", label: "Commit" },
+];
+
+const WHAT: Record<BranchMode, { label: string; placeholder: string }> = {
+  new: { label: "Name of the new branch", placeholder: "feature/my-branch" },
+  existing: { label: "Branch", placeholder: "feature/my-branch" },
+  detached: { label: "Commit (the current one when empty)", placeholder: "commit, tag or branch" },
+};
+
 function WorktreeList({ repositoryId }: { repositoryId: number }) {
   const worktrees = useWorktrees(repositoryId);
   const operation = useWorktreeOperation(repositoryId);
-  const addRepository = useAddRepository();
-  const setSheet = useUi((state) => state.setSheet);
+  const { openFolder } = useRepositoryActions();
+  const refs = useRefs(repositoryId);
+  const here: string | null = useWorkspace((state) => state.activeRepositoryPath);
   const [path, setPath] = useState<string>("");
   const [mode, setMode] = useState<BranchMode>("new");
   const [branch, setBranch] = useState<string>("");
   const [removing, setRemoving] = useState<Worktree | null>(null);
   const [force, setForce] = useState<boolean>(false);
-
-  const browse = async (): Promise<void> => {
-    const selected: string | string[] | null = await openDialog({ directory: true, multiple: false, title: "Worktree folder" });
-    if (typeof selected === "string") setPath(selected);
-  };
+  const taken: ReadonlySet<string> = new Set((worktrees.data ?? []).map(worktreeTitle));
+  /** Git checks a branch out in one worktree at a time. */
+  const free: string[] = (refs.data?.refs ?? []).filter((entry) => entry.kind === "local" && !taken.has(entry.shortName)).map((entry) => entry.shortName);
 
   const add = (event: FormEvent): void => {
     event.preventDefault();
     const name: string | null = branch.trim() === "" ? null : branch.trim();
     operation.mutate(
-      {
-        kind: "add",
-        path: path.trim(),
-        branch: mode === "existing" ? name : null,
-        newBranch: mode === "new" ? name : null,
-        commit: mode === "detached" ? name : null,
-      },
+      { kind: "add", path: path.trim(), branch: mode === "existing" ? name : null, newBranch: mode === "new" ? name : null, commit: mode === "detached" ? name : null },
       {
         onSuccess: () => {
           setPath("");
@@ -71,189 +81,127 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
     );
   };
 
-  const openAsRepository = (worktree: Worktree): void => {
-    addRepository.mutateAsync(worktree.path).then(
-      (entry: RepositoryEntry) => {
-        useWorkspace.getState().openRepository(entry.id, entry.path);
-        setSheet(null);
-      },
-      () => {},
-    );
-  };
-
-  // A new or an existing branch needs its name; a detached worktree may start at HEAD.
+  // A new or an existing branch needs its name; a detached worktree may start at the current commit.
   const canAdd: boolean = path.trim() !== "" && (mode === "detached" || branch.trim() !== "") && !operation.isPending;
+  const missing: boolean = worktrees.data?.some((worktree) => worktree.prunable !== null) === true;
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-6 sm:px-8 pb-8">
-      <div className="w-full max-w-[960px] space-y-6">
-        <div className="rounded-xl border border-border/70 bg-canvas/40 p-4 text-xs text-fg-muted leading-relaxed">
-          Git worktrees allow you to check out multiple branches at once in separate directories from the same repository.
-        </div>
-
-        {worktrees.isError && <ErrorNotice title="Could not list worktrees" error={worktrees.error} />}
-
-        {worktrees.data !== undefined && (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="rg-label">Active worktrees ({worktrees.data.length})</h2>
-              {worktrees.data.some((worktree: Worktree) => worktree.prunable !== null) && (
-                <Button
-                  variant="ghost"
-                  disabled={operation.isPending}
-                  onClick={() => operation.mutate({ kind: "prune" })}
-                  className="h-7 text-xs text-warning"
-                >
-                  <Scissors className="size-3 mr-1" />
-                  Prune missing worktrees
-                </Button>
-              )}
-            </div>
-
-            <div className="grid gap-3">
-              {worktrees.data.map((worktree: Worktree) => (
-                <div
-                  key={worktree.path}
-                  className="group rounded-xl border border-border/80 bg-elevated/50 p-4 shadow-2xs transition-all hover:border-border-control hover:bg-elevated/70"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex size-7 items-center justify-center rounded-lg border border-accent/20 bg-accent/10 text-accent">
-                        <GitBranch className="size-3.5" />
-                      </div>
-                      <span className="font-mono text-sm font-semibold text-fg">
-                        {worktreeTitle(worktree)}
-                      </span>
-                      {worktree.isMain && (
-                        <span className="rounded-full bg-accent/15 border border-accent/25 px-2 py-0.5 font-mono text-2xs font-semibold text-accent">
-                          main worktree
-                        </span>
-                      )}
-                      {worktree.locked !== null && (
-                        <span className="rounded-full bg-warning/15 border border-warning/25 px-2 py-0.5 font-mono text-2xs font-semibold text-warning">
-                          locked{worktree.locked !== "" ? `: ${worktree.locked}` : ""}
-                        </span>
-                      )}
-                      {worktree.prunable !== null && (
-                        <span className="rounded-full bg-danger/15 border border-danger/25 px-2 py-0.5 font-mono text-2xs font-semibold text-danger">
-                          prunable
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      {!worktree.isMain && !worktree.bare && worktree.prunable === null && (
-                        <Button
-                          variant="ghost"
-                          disabled={addRepository.isPending}
-                          onClick={() => openAsRepository(worktree)}
-                          className="h-7 text-xs"
-                        >
-                          <FolderOpen className="size-3 mr-1" />
-                          Open
-                        </Button>
-                      )}
-                      {!worktree.isMain && (
-                        <Button
-                          variant="ghost"
-                          disabled={operation.isPending}
-                          onClick={() => {
-                            setForce(false);
-                            setRemoving(worktree);
-                          }}
-                          className="h-7 text-xs text-danger/80 hover:bg-danger/10 hover:text-danger"
-                        >
-                          <Trash2 className="size-3 mr-1" />
-                          Remove…
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-
-                  <p data-selectable className="mt-2 block truncate font-mono text-xs text-fg-muted" title={worktree.path}>
-                    {worktree.path}
-                  </p>
-                  {worktree.prunable !== null && (
-                    <p className="mt-1 text-xs text-warning/90">{worktree.prunable}</p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Add Worktree Card */}
-        <div className="rounded-xl border border-border/80 bg-elevated/40 p-5 shadow-2xs">
-          <h3 className="mb-3 flex items-center gap-2 font-medium text-xs text-fg">
-            <Plus className="size-3.5 text-accent" /> Add new linked worktree
-          </h3>
-          <form onSubmit={add} aria-label="Add a worktree" className="space-y-3">
-            <div>
-              <span className="mb-1 block font-mono text-2xs text-fg-muted">Target folder</span>
-              <div className="flex items-center gap-2">
-                <div className="flex-1">
-                  <Input
-                    value={path}
-                    onChange={(event) => setPath(event.target.value)}
-                    placeholder="Path to new or empty folder"
-                  />
-                </div>
-                <Button variant="secondary" onClick={() => void browse()}>
-                  Browse…
-                </Button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-[160px_1fr_auto] items-end gap-3 pt-1">
-              <div>
-                <span className="mb-1 block font-mono text-2xs text-fg-muted">Check out</span>
-                <select
-                  value={mode}
-                  onChange={(event) => setMode(event.target.value as BranchMode)}
-                  className="h-8 w-full rounded-lg border border-border/80 bg-canvas/70 px-2.5 font-sans text-xs text-fg outline-none focus:border-accent"
-                >
-                  <option value="new">a new branch</option>
-                  <option value="existing">an existing branch</option>
-                  <option value="detached">a commit (detached)</option>
-                </select>
-              </div>
-              <div>
-                <span className="mb-1 block font-mono text-2xs text-fg-muted">
-                  {mode === "detached" ? "Commit (empty for HEAD)" : mode === "new" ? "New branch name" : "Branch name"}
-                </span>
-                <Input
-                  value={branch}
-                  onChange={(event) => setBranch(event.target.value)}
-                  placeholder={mode === "detached" ? "HEAD or commit SHA" : "feature/my-branch"}
-                />
-              </div>
-              <Button type="submit" variant="primary" disabled={!canAdd}>
-                Add worktree
+    <>
+      {worktrees.isError && <ErrorNotice title="Could not read the worktrees" error={worktrees.error} />}
+      {worktrees.data !== undefined && (
+        <Section
+          title={worktrees.data.length === 1 ? "1 worktree" : `${worktrees.data.length} worktrees`}
+          action={
+            missing ? (
+              <Button variant="text" disabled={operation.isPending} title="Takes worktrees off this list whose folder is gone (git worktree prune)" onClick={() => operation.mutate({ kind: "prune" })}>
+                Forget missing folders
               </Button>
-            </div>
-          </form>
-        </div>
+            ) : undefined
+          }
+        >
+          <ul className="mt-1">
+            {worktrees.data.map((worktree) => (
+              <WorktreeRow
+                key={worktree.path}
+                worktree={worktree}
+                open={here !== null && samePath(here, worktree.path)}
+                busy={operation.isPending}
+                onOpen={() => void openFolder(worktree.path)}
+                onRemove={() => {
+                  setForce(false);
+                  setRemoving(worktree);
+                }}
+              />
+            ))}
+          </ul>
+        </Section>
+      )}
 
-        {operation.error !== null && <ErrorNotice title="Git did not change the worktrees" error={operation.error} />}
-        {addRepository.error !== null && <ErrorNotice title="Could not open the worktree" error={addRepository.error} />}
-      </div>
+      <Section title="Add a worktree">
+        <form onSubmit={add} aria-label="Add a worktree" className="mt-1 max-w-[820px] space-y-4">
+          <FolderField label="Folder" value={path} onChange={setPath} placeholder="a new or an empty folder" />
+          <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+            <div>
+              <p className="mb-1 text-sm text-fg-secondary">Check out</p>
+              <div className="flex h-8 items-center">
+                <SegmentedControl label="Check out" options={MODES} value={mode} onChange={setMode} />
+              </div>
+            </div>
+            <Field label={WHAT[mode].label} className="min-w-60 flex-1">
+              <Input
+                value={branch}
+                list={mode === "existing" ? "worktree-branches" : undefined}
+                onChange={(event) => setBranch(event.target.value)}
+                placeholder={WHAT[mode].placeholder}
+                spellCheck={false}
+              />
+            </Field>
+            <Button type="submit" variant="primary" disabled={!canAdd} className="h-8">
+              Add worktree
+            </Button>
+          </div>
+          <datalist id="worktree-branches">
+            {free.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </form>
+      </Section>
+
+      {operation.error !== null && <ErrorNotice title="Git did not change the worktrees" error={operation.error} />}
 
       {removing !== null && (
         <ConfirmDialog
-          title={`Remove the worktree at ${removing.path}?`}
-          confirmLabel={force ? "Force remove worktree" : "Remove worktree"}
+          title={`Remove the worktree of ${worktreeTitle(removing)}?`}
+          confirmLabel={force ? "Remove with its changes" : "Remove worktree"}
           destructive
           busy={operation.isPending}
           onCancel={() => setRemoving(null)}
           onConfirm={() => operation.mutate({ kind: "remove", path: removing.path, force }, { onSettled: () => setRemoving(null) })}
         >
-          <p>Deletes the folder and its working files. The branch and its commits stay in the repository.</p>
-          <label className="mt-3 flex items-center gap-2 text-sm cursor-pointer select-none">
-            <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} className="accent-danger" />
-            <span>Remove even with uncommitted changes (they are lost)</span>
-          </label>
+          <p>This deletes the folder {removing.path} and the files in it. The branch and its commits stay in the repository.</p>
+          <Checkbox checked={force} onChange={setForce} className="text-fg">
+            Remove it even when it has uncommitted changes. They are lost.
+          </Checkbox>
         </ConfirmDialog>
       )}
-    </div>
+    </>
+  );
+}
+
+function WorktreeRow({ worktree, open, busy, onOpen, onRemove }: { worktree: Worktree; open: boolean; busy: boolean; onOpen: () => void; onRemove: () => void }) {
+  const gone: boolean = worktree.prunable !== null;
+  const facts: string[] = [];
+  if (open) facts.push("open now");
+  if (worktree.isMain) facts.push("the main one");
+  if (worktree.locked !== null) facts.push(worktree.locked === "" ? "locked" : `locked: ${worktree.locked}`);
+  return (
+    <li className="group/worktree -mx-3 flex min-h-12 items-center gap-1 rounded-lg px-3 transition-colors hover:bg-hover">
+      <div className="min-w-0 flex-1 py-1.5">
+        <p className="flex items-baseline gap-3">
+          <span className="rg-row-title min-w-0 truncate">{worktreeTitle(worktree)}</span>
+          {facts.length > 0 && <span className="min-w-0 truncate text-fg-muted">{facts.join(", ")}</span>}
+          {gone && (
+            <span title={worktree.prunable ?? undefined} className="shrink-0 text-warning">
+              the folder is missing
+            </span>
+          )}
+        </p>
+        <p className="flex items-center gap-1 text-fg-muted">
+          <PathText path={worktree.path} />
+          <CopyButton value={worktree.path} label="Copy the path" className="opacity-0 group-hover/worktree:opacity-100 focus-visible:opacity-100" />
+        </p>
+      </div>
+      {!open && !worktree.bare && !gone && (
+        <Button variant="text" aria-label={`Open ${worktreeTitle(worktree)}`} disabled={busy} onClick={onOpen}>
+          Open
+        </Button>
+      )}
+      {!worktree.isMain && !open && (
+        <Button variant="danger-text" aria-label={`Remove ${worktreeTitle(worktree)}…`} disabled={busy} onClick={onRemove}>
+          Remove…
+        </Button>
+      )}
+    </li>
   );
 }

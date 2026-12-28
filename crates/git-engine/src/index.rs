@@ -1,8 +1,9 @@
 //! Whole-file index and working tree operations: stage, unstage, discard.
 
+use std::collections::HashSet;
 use std::path::Path;
 
-use crate::error::GitResult;
+use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
 use crate::pathspec::{nul_separated, validate_relative_paths};
 use crate::status::{ChangeKind, FileStatus, StatusSnapshot, read_status};
@@ -40,7 +41,10 @@ pub fn unstage_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
             [
                 LITERAL,
                 "rm",
+                // Only the index is touched, so nothing is lost when the file
+                // was edited after it was staged.
                 "--cached",
+                "--force",
                 "-r",
                 "--quiet",
                 "--ignore-unmatch",
@@ -53,10 +57,43 @@ pub fn unstage_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
     Ok(())
 }
 
-/// Stages every change in the working tree.
+/// Stages every change in the working tree, except files with an open
+/// conflict: staging one would mark it as resolved, markers included.
 pub fn stage_all(git: &GitExecutor, root: &Path) -> GitResult<()> {
-    git.run(root, ["add", "--all"], None)?;
-    Ok(())
+    // Each record is "<mode> <oid> <stage>\t<path>", up to three per path.
+    let conflicted: Vec<String> = listed(git, root, &["--unmerged"])?
+        .into_iter()
+        .filter_map(|record: String| {
+            record
+                .split_once('\t')
+                .map(|(_, path): (&str, &str)| path.to_owned())
+        })
+        .collect();
+    if conflicted.is_empty() {
+        git.run(root, ["add", "--all"], None)?;
+        return Ok(());
+    }
+    // `git add` ignores an exclusion for conflicted files, so name the rest.
+    let rest: Vec<String> = listed(git, root, &["--modified", "--others", "--exclude-standard"])?
+        .into_iter()
+        .filter(|path: &String| !conflicted.contains(path))
+        .collect();
+    if rest.is_empty() {
+        return Ok(());
+    }
+    stage_paths(git, root, &rest)
+}
+
+fn listed(git: &GitExecutor, root: &Path, options: &[&str]) -> GitResult<Vec<String>> {
+    let mut args: Vec<&str> = vec!["ls-files", "-z"];
+    args.extend(options);
+    let output: std::process::Output = git.run(root, args, None)?;
+    Ok(output
+        .stdout
+        .split(|byte: &u8| *byte == 0)
+        .filter(|record: &&[u8]| !record.is_empty())
+        .map(|record: &[u8]| String::from_utf8_lossy(record).into_owned())
+        .collect())
 }
 
 /// Unstages every staged change.
@@ -88,8 +125,25 @@ pub fn discard_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
                                 || path.starts_with(&file.path))))
             })
         });
+    if let Some(path) = untracked
+        .iter()
+        .find(|path: &&String| cfg!(windows) && is_cut_short(path))
+    {
+        return Err(GitError::InvalidRequest(format!(
+            "'{path}' cannot be deleted from here: Windows ignores the dot or space at the end of a name and would delete another file instead."
+        )));
+    }
 
     if !tracked.is_empty() {
+        let chosen: HashSet<&Path> = tracked.iter().map(Path::new).collect();
+        let deleted = status.files.iter().filter_map(|file: &FileStatus| {
+            let path: &Path = Path::new(&file.path);
+            (file.unstaged == Some(ChangeKind::Deleted)
+                && path.ancestors().any(|part: &Path| chosen.contains(part)))
+            .then_some(path)
+        });
+        let given_up: HashSet<&Path> = untracked.iter().map(Path::new).collect();
+        ensure_nothing_in_the_way(root, deleted, &given_up)?;
         git.run(
             root,
             [
@@ -109,6 +163,83 @@ pub fn discard_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
             let mut args: Vec<&str> = vec![LITERAL, "clean", "--force", "-d", "--quiet", "--"];
             args.extend(chunk.iter().map(String::as_str));
             git.run(root, args, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Windows opens "data" when it is asked for "data." or "data ". Only programs
+/// from elsewhere, such as WSL, make files with such names.
+fn is_cut_short(path: &str) -> bool {
+    path.trim_end_matches('/')
+        .split('/')
+        .any(|name: &str| name.ends_with(['.', ' ']))
+}
+
+/// Refuses when bringing the `deleted` files back would delete something new:
+/// what is in a folder that took the name of a file, or a file that took the
+/// name of a folder. Git deletes both without a word, and its status does not
+/// even show the first. `given_up` is what may go.
+pub(crate) fn ensure_nothing_in_the_way<'a>(
+    root: &Path,
+    deleted: impl Iterator<Item = &'a Path>,
+    given_up: &HashSet<&Path>,
+) -> GitResult<()> {
+    const NAMED: usize = 3;
+    let mut found: Vec<String> = Vec::new();
+    let mut seen: HashSet<&Path> = HashSet::new();
+    for path in deleted {
+        files_in(root, path, NAMED + 1, &mut found)?;
+        for folder in path.ancestors().skip(1) {
+            if folder.as_os_str().is_empty() || !seen.insert(folder) {
+                break;
+            }
+            let taken: bool = std::fs::symlink_metadata(root.join(folder))
+                .is_ok_and(|there: std::fs::Metadata| !there.is_dir());
+            if taken && !given_up.contains(folder) {
+                found.push(folder.to_string_lossy().into_owned());
+            }
+        }
+        if found.len() > NAMED {
+            break;
+        }
+    }
+    let (files, them): (String, &str) = match found.as_slice() {
+        [] => return Ok(()),
+        [one] => (format!("'{one}'"), "it"),
+        many => {
+            let names: Vec<String> = many
+                .iter()
+                .take(NAMED)
+                .map(|path: &String| format!("'{path}'"))
+                .collect();
+            let more: &str = if many.len() > NAMED { " and more" } else { "" };
+            (format!("{}{more}", names.join(", ")), "them")
+        }
+    };
+    Err(GitError::InvalidRequest(format!(
+        "This would delete {files}, and Git has no copy to bring {them} back. Move {them} elsewhere first."
+    )))
+}
+
+/// Adds the files below `folder` to `found` until there are `enough`. No
+/// folder at that place: nothing to add.
+fn files_in(root: &Path, folder: &Path, enough: usize, found: &mut Vec<String>) -> GitResult<()> {
+    let is_folder: bool = std::fs::symlink_metadata(root.join(folder))
+        .is_ok_and(|there: std::fs::Metadata| there.is_dir());
+    if !is_folder {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(root.join(folder))? {
+        if found.len() >= enough {
+            break;
+        }
+        let entry: std::fs::DirEntry = entry?;
+        let path: std::path::PathBuf = folder.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            files_in(root, &path, enough, found)?;
+        } else {
+            found.push(path.to_string_lossy().replace('\\', "/"));
         }
     }
     Ok(())

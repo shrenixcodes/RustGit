@@ -10,15 +10,15 @@ pub const DEFAULT_REPOSITORY: &str = "shrenixcodes/RustGit";
 
 #[derive(Debug, thiserror::Error)]
 pub enum UpdaterError {
-    #[error("could not reach update server: {0}")]
+    #[error("GitHub cannot be reached: {0}")]
     Network(String),
-    #[error("update server answered unexpectedly: {0}")]
+    #[error("RustGit does not understand GitHub's answer: {0}")]
     Protocol(String),
-    #[error("failed to download update package: {0}")]
+    #[error("The update could not be downloaded: {0}")]
     Download(String),
-    #[error("failed to launch installer: {0}")]
+    #[error("The installer did not start: {0}")]
     Launch(String),
-    #[error("refusing to install the update: {0}")]
+    #[error("The update was not installed: {0}")]
     Untrusted(String),
 }
 
@@ -271,15 +271,7 @@ fn is_supported_digest(digest: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Compares bytes with a GitHub asset digest (`sha256:<hex>`).
-pub fn verify_digest(bytes: &[u8], digest: &str) -> Result<(), UpdaterError> {
-    let actual: String = Sha256::digest(bytes)
-        .iter()
-        .map(|byte: &u8| format!("{byte:02x}"))
-        .collect();
-    verify_hex_digest(&actual, digest)
-}
-
+/// Compares a checksum with a GitHub asset digest (`sha256:<hex>`).
 fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError> {
     let Some(expected) = digest.strip_prefix("sha256:") else {
         return Err(UpdaterError::Untrusted(format!(
@@ -323,33 +315,35 @@ pub fn apply_update(
 
     let folder: PathBuf = update_folder();
     cleanup_installers_in(&folder);
-    std::fs::create_dir_all(&folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let part_file: PathBuf = folder.join(format!("{file_name}.part"));
-    let temp_file: PathBuf = folder.join(file_name);
+    let installer: PathBuf = download_verified(http, download_url, file_name, digest, &folder)?;
+    launch_installer(&installer)
+}
 
+/// Downloads an installer into `folder`. What does not have the published
+/// checksum never gets its real name and does not stay.
+fn download_verified(
+    http: &dyn Http,
+    download_url: &str,
+    file_name: &str,
+    digest: &str,
+    folder: &Path,
+) -> Result<PathBuf, UpdaterError> {
+    std::fs::create_dir_all(folder).map_err(|e| UpdaterError::Download(e.to_string()))?;
+    let part_file: PathBuf = folder.join(format!("{file_name}.part"));
+    let installer: PathBuf = folder.join(file_name);
     let reader = http
         .download(download_url)
         .map_err(|e| UpdaterError::Download(e.to_string()))?;
-    let actual_hex: String = match stream_to_file_with_sha256(reader, &part_file) {
-        Ok(hex) => hex,
-        Err(error) => {
-            let _ = std::fs::remove_file(&part_file);
-            return Err(error);
-        }
-    };
-
-    if let Err(error) = verify_hex_digest(&actual_hex, digest) {
+    let result: Result<(), UpdaterError> = stream_to_file_with_sha256(reader, &part_file)
+        .and_then(|actual_hex: String| verify_hex_digest(&actual_hex, digest))
+        .and_then(|()| {
+            std::fs::rename(&part_file, &installer)
+                .map_err(|e| UpdaterError::Download(e.to_string()))
+        });
+    if result.is_err() {
         let _ = std::fs::remove_file(&part_file);
-        return Err(error);
     }
-
-    if let Err(error) = std::fs::rename(&part_file, &temp_file) {
-        let _ = std::fs::remove_file(&part_file);
-        return Err(UpdaterError::Download(error.to_string()));
-    }
-
-    launch_installer(&temp_file)?;
-    Ok(())
+    result.map(|()| installer)
 }
 
 fn stream_to_file_with_sha256<R: Read>(
@@ -480,7 +474,9 @@ mod tests {
             Ok((self.status, self.body.clone()))
         }
         fn download(&self, _url: &str) -> Result<Box<dyn Read + Send>, crate::github::GithubError> {
-            Ok(Box::new(std::io::empty()))
+            Ok(Box::new(std::io::Cursor::new(
+                self.body.clone().into_bytes(),
+            )))
         }
     }
 
@@ -504,12 +500,40 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verifies_sha256_digests() {
+    /// Downloads `content` as an installer whose published checksum is that of "hello".
+    fn download_as_hello(content: &str, folder: &Path) -> Result<PathBuf, UpdaterError> {
+        let http = MockHttp {
+            status: 200,
+            body: content.to_owned(),
+        };
         let digest = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-        assert!(verify_digest(b"hello", digest).is_ok());
-        assert!(verify_digest(b"hello!", digest).is_err());
-        assert!(verify_digest(b"hello", "md5:abc").is_err());
+        download_verified(
+            &http,
+            "https://example.invalid/setup.exe",
+            "setup.exe",
+            digest,
+            folder,
+        )
+    }
+
+    #[test]
+    fn a_download_with_another_checksum_is_refused_and_does_not_stay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let refused = download_as_hello("hello!", dir.path());
+        assert!(
+            matches!(refused, Err(UpdaterError::Untrusted(_))),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 0);
+    }
+
+    #[test]
+    fn a_download_with_the_published_checksum_is_ready_to_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let installer = download_as_hello("hello", dir.path()).expect("download");
+        assert_eq!(installer, dir.path().join("setup.exe"));
+        assert_eq!(std::fs::read(&installer).expect("read"), b"hello");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
     }
 
     #[test]

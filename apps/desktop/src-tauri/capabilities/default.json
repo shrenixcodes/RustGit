@@ -8,6 +8,9 @@
   "permissions": [
     "core:app:allow-version",
     "core:event:default",
+    "core:window:allow-set-theme",
+    "core:window:allow-destroy",
+    "core:webview:allow-set-webview-zoom",
     "dialog:allow-open",
     "allow-git-info",
     "allow-respond-credential",
@@ -63,6 +66,7 @@
     "allow-abort-operation",
     "allow-conflict-versions",
     "allow-resolve-conflict",
+    "allow-reopen-conflict",
     "allow-list-remotes",
     "allow-add-remote",
     "allow-set-remote-url",

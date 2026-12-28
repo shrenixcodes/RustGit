@@ -1,3 +1,4 @@
+import { withoutTransitions } from "../styles/motion";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -14,6 +15,11 @@ export type MotionPreference = "system" | "reduce" | "full";
 export type Zoom = "thread" | "map";
 /** How Pull integrates the upstream (the backend's PullMode). */
 export type PullPreference = "ff_only" | "merge" | "rebase";
+/** How somebody usually names the repository to clone. */
+export type CloneSource = "address" | "github";
+
+/** How large text and everything else is drawn. */
+export const SCALES: readonly number[] = [0.9, 1, 1.1, 1.25, 1.5];
 
 export interface PanelLimits {
   min: number;
@@ -27,9 +33,19 @@ export const PANEL_LIMITS = {
 
 export type PanelId = keyof typeof PANEL_LIMITS;
 
-/** Row height of the thread for a personality (matches `--rg-row` in tokens.css). */
+/** Row height of the thread for a personality (`--rg-row` in tokens.css). */
 export function rowHeightFor(personality: Personality): number {
-  return personality === "deep" ? 26 : 32;
+  return personality === "deep" ? 28 : 34;
+}
+
+/** How much taller the first row is, where the next commit is written. */
+export function leadFor(personality: Personality): number {
+  return personality === "deep" ? 14 : 18;
+}
+
+/** Height of a line of code (`--rg-line` in tokens.css). */
+export function lineHeightFor(personality: Personality): number {
+  return personality === "deep" ? 20 : 24;
 }
 
 export interface PreferencesState {
@@ -38,10 +54,20 @@ export interface PreferencesState {
   zoom: Zoom;
   pullMode: PullPreference;
   activityOpen: boolean;
+  /** One of SCALES. */
+  scale: number;
   /** Fetch the open repository's remotes in the background every few minutes. */
   autoFetch: boolean;
+  cloneSource: CloneSource;
+  /** Where the last repository was cloned or created; empty before that. */
+  parentFolder: string;
   sizes: Record<PanelId, number>;
   setAutoFetch: (autoFetch: boolean) => void;
+  setCloneSource: (source: CloneSource) => void;
+  setParentFolder: (path: string) => void;
+  setScale: (scale: number) => void;
+  /** To the next larger or smaller size. */
+  stepScale: (step: 1 | -1) => void;
   setPersonality: (personality: Personality) => void;
   togglePersonality: () => void;
   setMotion: (motion: MotionPreference) => void;
@@ -66,9 +92,16 @@ export const usePreferences = create<PreferencesState>()(
       zoom: "thread",
       pullMode: "ff_only",
       activityOpen: false,
+      scale: 1,
       autoFetch: true,
+      cloneSource: "address",
+      parentFolder: "",
       sizes: { activity: PANEL_LIMITS.activity.initial },
       setAutoFetch: (autoFetch: boolean) => set({ autoFetch }),
+      setCloneSource: (cloneSource: CloneSource) => set({ cloneSource }),
+      setParentFolder: (parentFolder: string) => set({ parentFolder }),
+      setScale: (scale: number) => set({ scale }),
+      stepScale: (step: 1 | -1) => set((state) => ({ scale: SCALES[SCALES.indexOf(state.scale) + step] ?? state.scale })),
       setPersonality: (personality: Personality) => set({ personality }),
       togglePersonality: () => set((state) => ({ personality: state.personality === "quiet" ? "deep" : "quiet" })),
       setMotion: (motion: MotionPreference) => set({ motion }),
@@ -96,7 +129,10 @@ export const usePreferences = create<PreferencesState>()(
         zoom: state.zoom,
         pullMode: state.pullMode,
         activityOpen: state.activityOpen,
+        scale: state.scale,
         autoFetch: state.autoFetch,
+        cloneSource: state.cloneSource,
+        parentFolder: state.parentFolder,
         sizes: state.sizes,
       }),
       // Stored values are validated so corrupted or outdated data cannot break the layout.
@@ -112,8 +148,11 @@ export const usePreferences = create<PreferencesState>()(
           zoom: stored.zoom === "map" ? "map" : "thread",
           pullMode: stored.pullMode === "merge" || stored.pullMode === "rebase" ? stored.pullMode : "ff_only",
           activityOpen: stored.activityOpen === true,
+          scale: SCALES.find((scale) => scale === stored.scale) ?? 1,
           // On unless turned off (older stored preferences have no value).
           autoFetch: stored.autoFetch !== false,
+          cloneSource: stored.cloneSource === "github" ? "github" : "address",
+          parentFolder: typeof stored.parentFolder === "string" ? stored.parentFolder : "",
           sizes: {
             activity:
               typeof activity === "number" && Number.isFinite(activity)
@@ -128,6 +167,8 @@ export const usePreferences = create<PreferencesState>()(
 
 /** Mirrors personality and motion onto the document root for CSS. */
 export function applyPreferences(state: Pick<PreferencesState, "personality" | "motion">, root: HTMLElement): void {
-  root.dataset.workspace = state.personality;
-  root.dataset.motion = state.motion;
+  withoutTransitions(root, () => {
+    root.dataset.workspace = state.personality;
+    root.dataset.motion = state.motion;
+  });
 }

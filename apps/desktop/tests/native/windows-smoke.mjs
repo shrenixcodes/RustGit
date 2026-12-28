@@ -126,41 +126,45 @@ try {
   await page.getByRole("button", { name: "Open smoke-repo" }).click();
   step("repository added and opened through the UI");
 
-  // The thread (UI branch worktree-ui-orbital): the seal names the branch, the
-  // loose end summarises the working tree, commits follow.
+  // The display names the branch; the first row of the history is the next
+  // commit and sums up the working tree, the commits follow.
   await page.getByText("main", { exact: true }).first().waitFor();
-  const looseEnd = page.getByRole("treeitem", { name: /^Uncommitted changes:/ });
-  await looseEnd.waitFor();
-  const summary = await looseEnd.getAttribute("aria-label");
+  const nextCommit = page.getByRole("treeitem", { name: /^Uncommitted changes:/ });
+  await nextCommit.waitFor();
+  const summary = await nextCommit.getAttribute("aria-label");
   expectText(summary, "1 staged", "staged count");
   expectText(summary, "2 unstaged", "unstaged count");
   expectText(summary, "1 untracked", "untracked count");
   const head = git("rev-parse", "HEAD").slice(0, 7);
   await page.locator("main").getByText(head, { exact: true }).waitFor();
-  step("thread shows branch, HEAD commit and change counts from Git");
-  await shoot(page, "02-thread");
+  step("history shows branch, HEAD commit and change counts from Git");
+  await shoot(page, "02-history");
 
-  // Unfold the loose end with the keyboard: every changed file is listed.
-  await page.getByRole("tree", { name: "Thread" }).focus();
+  // Open the next commit with the keyboard: every changed file is listed.
+  await page.getByRole("tree", { name: "History" }).focus();
   await page.keyboard.press("Enter");
-  const changes = page.getByRole("group", { name: "Uncommitted changes" });
-  await changes.getByText("staged.txt").waitFor();
-  for (const name of ["tracked.txt", "remove-me.txt", "untracked.md"]) {
-    await changes.getByText(name).waitFor();
+  const changes = page.getByRole("region", { name: "Uncommitted changes" });
+  const changedFile = (name) => changes.getByRole("treeitem", { name: `${name}, ` });
+  for (const name of ["staged.txt", "tracked.txt", "remove-me.txt", "untracked.md"]) {
+    await changedFile(name).waitFor();
   }
-  step("unfolded loose end lists every changed file");
+  step("the open changes list every changed file");
   await shoot(page, "03-changes");
 
   // External change, then explicit refresh.
   writeFileSync(join(repoDir, "later.txt"), "later\n");
-  await page.getByRole("button", { name: "Refresh" }).click();
-  await changes.getByText("later.txt").waitFor();
+  const chooseFromMenu = async (name) => {
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name }).click();
+  };
+  await chooseFromMenu(/^Read everything again/);
+  await changedFile("later.txt").waitFor();
   step("refresh picks up a file created outside RustGit");
 
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await chooseFromMenu(/^Settings/);
   await page.getByRole("radio", { name: "Light" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
-  await page.getByText(/^\d+\.\d+/).first().waitFor();
+  await page.getByText(/^Git \d+\.\d+/).first().waitFor();
   await shoot(page, "04-settings-light");
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
@@ -198,8 +202,8 @@ try {
     throw new Error(`unexpected diff ${JSON.stringify(diff)}`);
   }
   let status = await ok("apply_hunk", {
-    id, path: "tracked.txt", side: "unstaged", action: "stage",
-    hunkHeader: diff.hunks[0].header, lineIndices: null,
+    id, path: "tracked.txt", originalPath: null, side: "unstaged", action: "stage",
+    hunkId: diff.hunks[0].id, lineIndices: null,
   });
   const tracked = status.files.find((file) => file.path === "tracked.txt");
   if (tracked?.staged !== "modified" || tracked.unstaged !== null) {
@@ -208,8 +212,8 @@ try {
   step("file_diff and apply_hunk stage a hunk");
 
   await failsWith("stale_diff", "apply_hunk", {
-    id, path: "tracked.txt", side: "unstaged", action: "stage",
-    hunkHeader: diff.hunks[0].header, lineIndices: null,
+    id, path: "tracked.txt", originalPath: null, side: "unstaged", action: "stage",
+    hunkId: diff.hunks[0].id, lineIndices: null,
   });
   await failsWith("invalid_request", "stage_paths", { id, paths: ["../escape.txt"] });
   step("stale_diff and invalid_request reach the UI as typed errors");
@@ -341,7 +345,15 @@ try {
   if (!versions.working.includes("<<<<<<<") || versions.theirs !== `topic side${LF}`) {
     throw new Error(`unexpected conflict versions ${JSON.stringify(versions)}`);
   }
-  await ok("resolve_conflict", { id, path: "tracked.txt", content: `resolved${LF}`, take: null });
+  const text = (content) => ({ kind: "text", content, encoding: versions.encoding });
+  await failsWith("stale_diff", "resolve_conflict", { id, path: "tracked.txt", basedOn: "another content", resolution: text("lost") });
+  await ok("resolve_conflict", { id, path: "tracked.txt", basedOn: versions.workingId, resolution: text(`first try${LF}`) });
+  const reopened = await ok("reopen_conflict", { id, path: "tracked.txt" });
+  if (!reopened.files.some((file) => file.path === "tracked.txt" && file.conflicted)) {
+    throw new Error(`conflict not opened again: ${JSON.stringify(reopened.files)}`);
+  }
+  const again = await ok("conflict_versions", { id, path: "tracked.txt" });
+  await ok("resolve_conflict", { id, path: "tracked.txt", basedOn: again.workingId, resolution: text(`resolved${LF}`) });
   const continued = await ok("continue_operation", { id });
   if (continued.outcome !== "completed" || continued.status.inProgress !== "none") {
     throw new Error(`merge did not complete: ${JSON.stringify(continued)}`);
@@ -350,7 +362,10 @@ try {
   if (refs.refs.some((ref) => ref.shortName === "smoke-topic")) {
     throw new Error("branch not deleted");
   }
-  step("branches, merge conflict, conflict_versions, resolve and continue");
+  if (readFileSync(join(repoDir, "tracked.txt"), "utf8") !== `resolved${LF}`) {
+    throw new Error("the merge does not have the resolved text");
+  }
+  step("branches, merge conflict, conflict_versions, resolve, reopen and continue");
 
   writeFileSync(join(repoDir, "tracked.txt"), `stashed${LF}`);
   await ok("create_stash", { id, message: "smoke stash", includeUntracked: false });
@@ -477,6 +492,20 @@ ${logs.join("")}--- end ---`);
   if (exitCode !== 0 && process.env.RUSTGIT_SMOKE_KEEP_APP_ON_FAILURE === "1") {
     process.exit(exitCode);
   }
-  rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  // WebView2 lets go of its files a moment after the window has closed, and
+  // `rmSync` does not wait for that in every Node version. A folder that stays
+  // behind must not turn a passed test into a failed one.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      rmSync(workDir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (attempt === 20) {
+        console.warn(`could not remove ${workDir}: ${error.message}`);
+        break;
+      }
+      await new Promise((done) => setTimeout(done, 500));
+    }
+  }
   process.exit(exitCode);
 }

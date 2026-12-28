@@ -1,0 +1,195 @@
+# RustGit design
+
+How the interface looks and behaves today, and the rules that keep it that way.
+Where this file and the code differ, the code is right and this file is a bug.
+
+## The idea: a device
+
+RustGit looks like a small instrument on a desk: a plate with a dark display,
+keys that are pressed, and a sheet of paper with the lines of the history on
+it. Every part has one job and always the same place:
+
+| Part | What it is for |
+| --- | --- |
+| Display | Where you are and how it stands: repository, branch, what there is to pull and to push, how much has been going on |
+| Four keys | What one does all day: fetch, pull, push, commit |
+| Three small keys | Search, map, and everything else |
+| Paper | The history, and beside its lines whatever is open |
+
+The display is dark in both themes. A key has a face, an edge below it and a
+light. The light is on when there is something to do for this key, and blinks
+while it is at it. A pressed key goes down at once, like a real one.
+
+In a small window and in the deep workspace the device is one line high
+(`app/useCompact.ts`), and the history has the room.
+
+## The lines
+
+Git's history is a set of lines, and RustGit draws them like a wiring diagram:
+solid, straight, with a ring for every commit. Each sign means one thing,
+everywhere:
+
+| Sign | Meaning |
+| --- | --- |
+| Line | A branch. The colour belongs to the line, not to the author. The current branch is ink |
+| Small ring | A commit |
+| Ring with a wide hole | A merge |
+| Dot | The first commit |
+| Ring with an orange light | The commit that is checked out |
+| Empty ring, and dashes that lead to it | The next commit: everything that is not committed yet |
+| Line from a ring to the page beside it | This commit is open |
+| Five small squares, green and red | How much of a file is new, and how much is gone |
+
+If a new sign needs an explanation beside it, use a word instead.
+
+## One window
+
+There are no pages to get lost in. The device stays where it is; everything
+else happens on the paper.
+
+- **History.** Commits, newest first. The first row is the next commit, and it
+  can be written there.
+- **A commit, code first.** A click on a row opens its page. The history folds
+  back to its lines, which stay in sight at the left and lead on to the next
+  commit. What the commit did is the headline; who, when and why stand beside
+  it. Below are its files at the left, and all of their code at reading size.
+- **The changes** are the same page for the commit that is not made yet: the
+  headline is the field for its message, and the files have boxes to stage
+  them. Files and code begin at the same place as in every other commit.
+- **Map.** The same history from far away: the ends of branches, tags, forks,
+  merges and first commits.
+- **Side pages.** Stashes, compare, remotes, worktrees, repositories, settings
+  and the shortcuts lie over the paper. Escape closes them.
+- **Activity.** What Git is doing and did, at the lower edge, when it is asked
+  for.
+
+What a key says and does follows from the state of the repository
+(`app/nextStep.ts`). *push* gets the new commits first when both sides have
+some, and becomes *publish* for a branch that is only here. *commit* commits;
+without a message it opens the changes and puts the keyboard into the headline,
+and the second time it says what is missing. While a merge, rebase, cherry-pick
+or revert is under way, a banner says what is left to do
+(`thread/OperationBanner.tsx`).
+
+## Colour
+
+All colours are tokens in `styles/tokens.css`; components never contain a
+colour value. The light theme is the device in pale grey, the dark one the same
+device in anthracite. The deep workspace is the dark theme with the light down.
+
+- **Orange means now.** It is the key for the next commit and its ring, the
+  light on a key, the commit that is checked out, the newest week on the meter,
+  and the one button that helps in a dialog, a page or a banner. A second
+  orange button in the same view is a mistake.
+- **Ink means here.** The file, the page or the position that is chosen stands
+  in the colours of the text turned round (`rg-chosen`).
+- Green, red and amber text means success, danger and attention, always beside
+  a word or a sign. Nothing is said by colour alone.
+- The two sides of a conflict are never green or red: both are right.
+- Lines keep apart for all common kinds of colour blindness.
+
+`styles/tokens.test.ts` reads the file and fails when a pair gets too weak:
+4.5:1 for text and code on every background they can stand on, 3:1 for lines
+and controls. In a contrast theme of Windows, the system colours take over;
+the last part of `styles/index.css` lists what is needed for that.
+
+## Type
+
+- **Geist** for everything that people write and read.
+- **Geist Mono** for code, ids and the small print of the display, without
+  ligatures: a diff shows the characters that are in the file.
+- **Geist Pixel** for the letters of the display, and only there. It is drawn
+  dot by dot, so `styles/pixels.ts` picks sizes at which every dot is a whole
+  number of pixels on this screen.
+
+One headline per page: the summary of the open commit, or the message you are
+writing. Longer ones are set smaller. Figures that change or stand in columns
+get `rg-figures`.
+
+The files are the unchanged ones of the npm packages named in
+`styles/fonts.css`. The browser reads a file only when a character from its
+range is on the screen.
+
+## Size
+
+Two workspaces (`stores/preferences.ts`): **quiet**, rows of 34 px and code at
+14 px, and **deep**, rows of 28 px and code at 12.5 px. Sizes come from tokens
+(`--rg-row`, `--rg-line`, `--rg-control`), never from a component.
+
+The interface works from 900 × 560 at 100 % up to 150 % in the same window.
+What does not fit goes in this order: the meter, the columns of a row, the
+words on the keys. In very narrow windows a page takes the place of the lines.
+Anything that can be clicked is at least 24 × 24 px.
+
+Every commit and the changes share one grid, so going from one to the next
+moves nothing sideways. That is why the room for a scroll bar is always kept
+free (`scrollbar-gutter`), whether there is something to scroll or not.
+
+## Motion
+
+Motion answers an action and shows what changed. The only thing that moves by
+itself is the sign that Git is still working.
+
+- Two durations, 120 and 180 ms, and one curve. They are tokens, and
+  `styles/motion.test.ts` refuses others.
+- The layout is final in the first frame; the picture catches up. Keys and
+  clicks are never held back. Closing is immediate.
+- Rows that slide stand on whole pixels in every frame (`wholePixelEasing`):
+  their text stays sharp, and without a graphics card they take half as long
+  to draw.
+- Text that says "loading" appears after 200 ms, so quick answers do not
+  flicker.
+- The setting *Reduced*, or the wish of the system, turns movement off. Signs
+  that say "still working" then pulse in place.
+
+## Weight
+
+RustGit has to stay light on a computer without a graphics card. These rules
+are why it does:
+
+1. Move and fade only with `transform` and `opacity`. Never animate a size,
+   a shadow, a filter or a gradient.
+2. No blur behind surfaces, no glow, no animated background. The depth of a
+   key is a second, solid shadow without blur. An overlay is a plain colour.
+3. Lists render what is on the screen and a few rows more
+   (`thread/threadWindow.ts`, `components/useVirtualRows.ts`). The files of a
+   commit are read when they come close to the window, and each starts with
+   250 lines.
+4. Repeated squares are one SVG path per colour, never one element each.
+5. No component library, no animation library, no icon font. A new dependency
+   needs a reason that outweighs its size.
+6. A query that nobody looks at is forgotten after 60 to 90 seconds.
+7. The meter shows what the history has read anyway. The device asks Git for
+   nothing of its own.
+
+## Words
+
+- Say what happens, in plain words: "Read everything again", not "Refresh".
+  Git's own words stay where people know them: commit, branch, stash, rebase.
+- A button names the action, and the message afterwards uses the same word.
+- An error says what is wrong and what helps. Git's own output follows below.
+- Ask before something is lost, and name what is lost. Everything else happens
+  at once, with *Undo* where Git can undo it.
+- "History" and "Map" are the names of the views. The code's words *thread*,
+  *loose end*, *fold* and *sheet* do not appear in the interface.
+
+## Keyboard and screen readers
+
+- Everything works without a mouse. `app/shortcutReference.ts` lists the
+  shortcuts, and a test compares it with what the app handles.
+- Focus is always visible and never lost: when the element that had it goes
+  away or something lies over it, `app/useKeyboardHome.ts` moves the focus to
+  the place it belonged to.
+- Rows are items of a tree, with their position and a complete label. With a
+  page open, the arrows go from commit to commit and Enter goes into the page.
+- The index of the changes is for the pointer only. The list beside it says and
+  does the same for the keyboard and for screen readers.
+
+## Parts to use
+
+Before building something new, look in `components/`: `Button`, `IconButton`,
+`Checkbox`, `Input`, `Select`, `Picker`, `Menu`, `Popover`, `Dialog`,
+`ConfirmDialog`, `Page` with `Section` and `Field`, `ErrorNotice`, `EmptyState`,
+`SegmentedControl`, `Splitter`, `FolderField`, `PathText`, `CopyButton`,
+`CloseKey`, `Kbd`. The keys of the device are `DeviceKey` and `SmallKey` in
+`app/`.

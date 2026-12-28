@@ -1,7 +1,10 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
-import { FolderGit2, GitCompare, Globe, Keyboard, Layers, Settings, X, Archive } from "lucide-react";
-import { IconButton } from "../components/Button";
+import { lazy, Suspense, useEffect, useRef, type ReactElement } from "react";
+import { CloseKey } from "../components/CloseKey";
 import { RepositoriesView } from "../features/repositories/RepositoriesView";
+import { useRepositories } from "../services/queries";
+import { NoticeRegion } from "./NoticeRegion";
+import { PAGE_DIALOG } from "./shortcuts";
+import { KEYBOARD_HOME } from "./useKeyboardHome";
 import { useUi, type Sheet as SheetKind } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 
@@ -12,95 +15,80 @@ const ShortcutsView = lazy(() => import("../features/settings/ShortcutsView").th
 const StashesView = lazy(() => import("../features/stash/StashesView").then((m) => ({ default: m.StashesView })));
 const WorktreesView = lazy(() => import("../features/worktrees/WorktreesView").then((m) => ({ default: m.WorktreesView })));
 
-const SHEET_LABEL: Record<Exclude<SheetKind, null>, string> = {
-  settings: "Settings",
-  repositories: "Repositories",
-  remotes: "Remotes",
-  stashes: "Stash",
-  worktrees: "Worktrees",
-  shortcuts: "Keyboard shortcuts",
-  compare: "Compare",
-};
+type PageId = Exclude<SheetKind, null>;
 
-interface SheetTab {
-  id: Exclude<SheetKind, null>;
+interface PageEntry {
+  id: PageId;
   label: string;
-  icon: typeof Settings;
-  requiresRepo?: boolean;
+  view: () => ReactElement;
 }
 
-const TABS: readonly SheetTab[] = [
-  { id: "settings", label: "Settings", icon: Settings },
-  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "repositories", label: "Repositories", icon: FolderGit2 },
-  { id: "remotes", label: "Remotes", icon: Globe, requiresRepo: true },
-  { id: "stashes", label: "Stash", icon: Archive, requiresRepo: true },
-  { id: "worktrees", label: "Worktrees", icon: Layers, requiresRepo: true },
-  { id: "compare", label: "Compare", icon: GitCompare, requiresRepo: true },
+const OF_REPOSITORY: readonly PageEntry[] = [
+  { id: "stashes", label: "Stash", view: () => <StashesView /> },
+  { id: "compare", label: "Compare", view: () => <CompareView /> },
+  { id: "remotes", label: "Remotes", view: () => <RemotesView /> },
+  { id: "worktrees", label: "Worktrees", view: () => <WorktreesView /> },
+];
+const OF_APP: readonly PageEntry[] = [
+  { id: "repositories", label: "Repositories", view: () => <RepositoriesView /> },
+  { id: "settings", label: "Settings", view: () => <SettingsView /> },
+  { id: "shortcuts", label: "Shortcuts", view: () => <ShortcutsView /> },
 ];
 
-function SheetContent({ sheet }: { sheet: Exclude<SheetKind, null> }) {
-  let content = null;
-  switch (sheet) {
-    case "settings":
-      content = <SettingsView />;
-      break;
-    case "repositories":
-      content = <RepositoriesView />;
-      break;
-    case "remotes":
-      content = <RemotesView />;
-      break;
-    case "stashes":
-      content = <StashesView />;
-      break;
-    case "worktrees":
-      content = <WorktreesView />;
-      break;
-    case "shortcuts":
-      content = <ShortcutsView />;
-      break;
-    case "compare":
-      content = <CompareView />;
-      break;
-  }
-  return (
-    <Suspense fallback={<div className="flex flex-1 items-center justify-center p-8 font-mono text-xs text-fg-muted">Loading…</div>}>
-      {content}
-    </Suspense>
-  );
-}
-
-/** Settings, repositories, remotes, stash, worktrees and the shortcut reference, laid over the thread (native modal dialog: focus trap and Escape). */
+/** What is not the history, laid over it: the rest of the repository, and the app itself (native modal dialog: focus trap and Escape). */
 export function Sheet() {
   const sheet: SheetKind = useUi((state) => state.sheet);
   const setSheet = useUi((state) => state.setSheet);
-  const activeRepositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
+  const repositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
+  const repositories = useRepositories();
+  const name: string | undefined = repositories.data?.find((entry) => entry.id === repositoryId)?.name;
   const dialog = useRef<HTMLDialogElement>(null);
   /** Where the current click started: only a click that starts and ends on the backdrop closes. */
   const pressedBackdrop = useRef<boolean>(false);
   const open: boolean = sheet !== null;
 
   // Open and close the native dialog only when the sheet appears or goes away:
-  // switching tabs must not re-run the modal and backdrop enter animations.
+  // switching pages must not re-run the modal and backdrop enter animations.
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
     const element: HTMLDialogElement | null = dialog.current;
     if (element === null || !open) return;
     if (typeof element.showModal === "function" && !element.open) element.showModal();
     else element.setAttribute("open", "");
+    element.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
     return () => {
       if (typeof element.close === "function" && element.open) element.close();
       previousFocus?.focus();
     };
   }, [open]);
 
-  if (sheet === null) return null;
+  const page: PageEntry | undefined = [...OF_REPOSITORY, ...OF_APP].find((entry) => entry.id === sheet);
+  if (page === undefined) return null;
+
+  const tabs = (label: string, pages: readonly PageEntry[]) => (
+    <div role="group" aria-label={label} className="space-y-0.5">
+      <p title={label} className="truncate px-3 pb-1 text-sm text-fg-muted">
+        {label}
+      </p>
+      {pages.map(({ id, label }) => (
+        <button
+          key={id}
+          type="button"
+          aria-current={id === sheet ? "page" : undefined}
+          onClick={() => setSheet(id)}
+          className={`flex h-7.5 w-full items-center rounded-lg px-3 text-left font-semibold ${id === sheet ? "rg-chosen" : "text-fg-secondary hover:bg-hover hover:text-fg"}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <dialog
       ref={dialog}
-      aria-label={SHEET_LABEL[sheet]}
+      {...PAGE_DIALOG}
+      aria-label={page.label}
       onCancel={(event) => {
         event.preventDefault();
         setSheet(null);
@@ -114,46 +102,20 @@ export function Sheet() {
         if (pressedBackdrop.current && event.target === event.currentTarget) setSheet(null);
         pressedBackdrop.current = false;
       }}
-      className="m-auto flex h-[min(780px,calc(100vh-48px))] w-[min(920px,calc(100vw-48px))] flex-col overflow-hidden rounded-2xl border border-border/80 bg-bg p-0 text-fg shadow-popover backdrop:bg-overlay"
+      className="m-auto h-[min(820px,calc(100vh-40px))] w-[min(1120px,calc(100vw-40px))] overflow-hidden rounded-2xl border border-border bg-canvas p-0 text-base text-fg shadow-popover backdrop:bg-transparent"
     >
-      {/* Top Modal Navigation Header */}
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-divider/80 bg-elevated/80 px-5 py-3">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto select-none scrollbar-none">
-          {TABS.map((tab) => {
-            if (tab.requiresRepo && activeRepositoryId === null) return null;
-            const active = sheet === tab.id;
-            const Icon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSheet(tab.id)}
-                className={`flex h-7.5 shrink-0 items-center gap-1.5 rounded-lg px-3 font-sans text-xs font-semibold transition-all duration-150 focus-visible:-outline-offset-2 active:scale-95 ${
-                  active
-                    ? "bg-canvas text-fg shadow-xs border border-border/80"
-                    : "text-fg-muted hover:bg-hover hover:text-fg"
-                }`}
-              >
-                <Icon className={`size-3.5 ${active ? "text-accent" : "text-fg-muted"}`} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+      <div className="relative flex h-full">
+        <nav aria-label="Pages" className="w-46 shrink-0 space-y-5 overflow-y-auto bg-surface px-2.5 py-5">
+          {repositoryId !== null && tabs(name ?? "This repository", OF_REPOSITORY)}
+          {tabs("RustGit", OF_APP)}
+        </nav>
+        {/* What was typed for one repository does not belong to the next one. */}
+        <div key={`${sheet} ${repositoryId}`} {...KEYBOARD_HOME} role="group" aria-label={page.label} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+          <Suspense fallback={<p className="rg-late px-8 pt-7 text-fg-muted">Loading…</p>}>{page.view()}</Suspense>
         </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden sm:inline-flex items-center gap-1 font-mono text-2xs text-fg-muted">
-            <kbd className="rounded border border-border/70 bg-canvas/80 px-1 text-2xs">Esc</kbd>
-          </span>
-          <IconButton label="Close" onClick={() => setSheet(null)}>
-            <X aria-hidden className="size-4" />
-          </IconButton>
-        </div>
+        <CloseKey title="Back to the history" onClick={() => setSheet(null)} className="absolute top-4 right-4 z-30" />
       </div>
-
-      <div key={sheet} className="rg-tab-anim min-h-0 flex-1 flex flex-col">
-        <SheetContent sheet={sheet} />
-      </div>
+      <NoticeRegion />
     </dialog>
   );
 }

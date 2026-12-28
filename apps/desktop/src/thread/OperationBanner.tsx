@@ -1,13 +1,17 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
-import { useBranchOperation, type BranchOutcome } from "../services/queries";
-import type { InProgress, StatusSnapshot } from "../services/types";
+import { Menu } from "../components/Menu";
+import { reportIntegration } from "../features/branches/outcome";
 import { countChanges } from "../features/changes/changeLabels";
-import { OutcomeNotice } from "./OutcomeNotice";
+import { useBranchOperation, useReopenConflict } from "../services/queries";
+import type { InProgress, StatusSnapshot } from "../services/types";
+import { notify } from "../stores/notices";
+import { LOOSE_END, useWorkspace } from "../stores/workspace";
 
-const NAMES: Record<Exclude<InProgress, "none">, string> = {
+export const OPERATION_NAMES: Record<Exclude<InProgress, "none">, string> = {
   merging: "merge",
   rebasing: "rebase",
   cherry_picking: "cherry-pick",
@@ -15,132 +19,114 @@ const NAMES: Record<Exclude<InProgress, "none">, string> = {
 };
 
 /**
- * Shown at the loose end while Git is in the middle of a merge, rebase,
- * cherry-pick or revert: how many conflicts are left, and the two ways out.
+ * Shown above everything while Git is in the middle of a merge, rebase,
+ * cherry-pick or revert: what is left to do, and the ways out.
  */
-export function OperationBanner({
-  repositoryId,
-  status,
-  inset = 72,
-}: {
-  repositoryId: number;
-  status: StatusSnapshot;
-  inset?: number;
-}) {
+export function OperationBanner({ repositoryId, status }: { repositoryId: number; status: StatusSnapshot }) {
   const operation = useBranchOperation(repositoryId);
-  const [confirmAbort, setConfirmAbort] = useState<boolean>(false);
-  const [outcome, setOutcome] = useState<BranchOutcome | null>(null);
-  const [aborted, setAborted] = useState<boolean>(false);
-  const [confirmSkip, setConfirmSkip] = useState<boolean>(false);
-  // A new operation starting replaces whatever the last one reported.
-  useEffect(() => {
-    if (status.inProgress === "none") return;
-    setAborted(false);
-    setOutcome(null);
-  }, [status.inProgress]);
-  if (status.inProgress === "none" && outcome === null && !aborted) return null;
+  const reopen = useReopenConflict(repositoryId);
+  const reviewing: boolean = useWorkspace((state) => state.unfolded === LOOSE_END);
+  const [asking, setAsking] = useState<"skip" | "abort" | null>(null);
+  if (status.inProgress === "none") return null;
 
-  const name: string = status.inProgress === "none" ? "operation" : NAMES[status.inProgress];
+  const name: string = OPERATION_NAMES[status.inProgress];
   const conflicts: number = countChanges(status.files).conflicted;
+  const resolved: readonly string[] = status.resolved ?? [];
+  const merging: boolean = status.inProgress === "merging";
+  // Git does not make a commit without a change.
+  const empty: boolean = (status.inProgress === "cherry_picking" || status.inProgress === "reverting") && conflicts === 0 && status.files.every((file) => file.staged === null);
+  const run = (kind: "continue" | "skip"): void =>
+    operation.mutate(
+      { kind },
+      {
+        onSuccess: (outcome) => outcome.kind === "integration" && reportIntegration({ kind, operation: name }, outcome.result, status.branch.head),
+        onSettled: () => setAsking(null),
+      },
+    );
+  const text: string =
+    conflicts > 0
+      ? `${conflicts === 1 ? "1 file has" : `${conflicts} files have`} conflicts. Resolve ${conflicts === 1 ? "it" : "them"}, then continue.`
+      : empty
+        ? status.files.length === 0
+          ? "Nothing is left of this commit: everything in it is already here."
+          : "Nothing is staged for this commit. Stage what belongs to it, or skip it."
+        : merging
+          ? "No conflicts are left. Continue with Git's message, or write your own and commit."
+          : "Nothing stands in the way. Continue when you are ready.";
 
   return (
-    <div
-      role="region"
-      aria-label={`${name} in progress`}
-      style={{ paddingLeft: inset }}
-      className="shrink-0 space-y-2 border-b border-divider py-2.5 pr-5"
-    >
-      {status.inProgress !== "none" && (
-        <div className="flex max-w-[1040px] flex-wrap items-center gap-3">
-          <p className="text-sm">
-            <span className="font-medium text-warning">A {name} is in progress.</span>{" "}
-            <span className="text-fg-secondary">
-              {conflicts > 0
-                ? `${conflicts} conflicted file${conflicts === 1 ? "" : "s"} left: resolve ${conflicts === 1 ? "it" : "them"}, then continue.`
-                : status.inProgress === "merging"
-                  ? "Every conflict is resolved: continue with Git's message, or write your own above and commit."
-                  : "Every conflict is resolved: continue to the next step."}
-            </span>
-          </p>
-          <span className="flex-1" />
-          <Button
-            variant="primary"
-            disabled={conflicts > 0 || operation.isPending}
-            title={conflicts > 0 ? "Resolve every conflicted file first" : undefined}
-            onClick={() => {
-              setOutcome(null);
-              setAborted(false);
-              operation.mutate({ kind: "continue" }, { onSuccess: setOutcome });
-            }}
-          >
-            Continue the {name}
+    <div role="region" aria-label={`${name} in progress`} className="shrink-0 p-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-fill py-1.5 pr-1.5 pl-4">
+        <p className="min-w-0 flex-1 basis-80 py-1">
+          <strong className="font-bold">A {name} is under way.</strong> <span className="text-fg-secondary">{text}</span>
+        </p>
+        <div className="ml-auto flex flex-wrap items-center gap-1">
+          {resolved.length > 0 && (
+            <Menu
+              label="Resolved files"
+              align="end"
+              disabled={reopen.isPending}
+              items={resolved.map((path, index) => ({
+                id: path,
+                label: path,
+                run: () => reopen.mutate(path),
+                ...(index === 0 && { group: "Open the conflict again" }),
+              }))}
+              trigger={
+                <>
+                  <span className="rg-figures">{resolved.length.toLocaleString("en")} resolved</span>
+                  <ChevronDown aria-hidden className="size-3.5" />
+                </>
+              }
+              className="rg-control inline-flex items-center gap-1 rounded-lg px-2.5 text-fg-secondary transition hover:bg-fill hover:text-fg"
+            />
+          )}
+          <Button variant="danger-text" disabled={operation.isPending} onClick={() => setAsking("abort")}>
+            Abort…
           </Button>
-          {status.inProgress !== "merging" && (
-            <Button
-              variant="secondary"
-              disabled={operation.isPending}
-              title="Leave this commit out and go on with the next one"
-              onClick={() => setConfirmSkip(true)}
-            >
+          {!merging && !empty && (
+            <Button variant="text" disabled={operation.isPending} onClick={() => setAsking("skip")}>
               Skip this commit…
             </Button>
           )}
-          <Button variant="danger" disabled={operation.isPending} onClick={() => setConfirmAbort(true)}>
-            Abort…
-          </Button>
+          {conflicts > 0 ? (
+            !reviewing && (
+              <Button variant="primary" onClick={() => useWorkspace.getState().unfold(LOOSE_END)} className="ml-1">
+                Show conflicts
+              </Button>
+            )
+          ) : (
+            <Button variant="primary" disabled={operation.isPending} onClick={() => run(empty ? "skip" : "continue")} className="ml-1">
+              {empty ? "Skip this commit" : `Continue the ${name}`}
+            </Button>
+          )}
+        </div>
+      </div>
+      {operation.error !== null && (
+        <div className="mt-2">
+          <ErrorNotice title={`Git did not continue the ${name}`} error={operation.error} />
         </div>
       )}
-      {operation.error !== null && <ErrorNotice title={`Git did not continue the ${name}`} error={operation.error} />}
-      {outcome !== null && <OutcomeNotice outcome={outcome} />}
-      {aborted && (
-        <p role="status" className="text-sm text-success">
-          Aborted. The branch and working tree are back to where they were before.
-        </p>
-      )}
-      {confirmSkip && (
-        <ConfirmDialog
-          title="Skip this commit?"
-          confirmLabel="Skip commit"
-          destructive
-          busy={operation.isPending}
-          onCancel={() => setConfirmSkip(false)}
-          onConfirm={() => {
-            setOutcome(null);
-            setAborted(false);
-            operation.mutate({ kind: "skip" }, { onSuccess: setOutcome, onSettled: () => setConfirmSkip(false) });
-          }}
-        >
-          <p>
-            Git leaves the commit being replayed out of the {name} and moves on to the next one. Use this when resolving
-            the conflicts left nothing to commit, or when the change is not wanted. Changes made for this commit so far are
-            discarded.
-          </p>
+      {asking === "skip" && (
+        <ConfirmDialog title="Skip this commit?" confirmLabel="Skip commit" destructive busy={operation.isPending} onCancel={() => setAsking(null)} onConfirm={() => run("skip")}>
+          <p>Git leaves this commit out of the {name} and goes on with the next one. What you did to resolve it so far is lost.</p>
         </ConfirmDialog>
       )}
-      {confirmAbort && (
+      {asking === "abort" && (
         <ConfirmDialog
           title={`Abort the ${name}?`}
           confirmLabel={`Abort the ${name}`}
           destructive
           busy={operation.isPending}
-          onCancel={() => setConfirmAbort(false)}
+          onCancel={() => setAsking(null)}
           onConfirm={() =>
             operation.mutate(
               { kind: "abort" },
-              {
-                onSuccess: () => {
-                  setOutcome(null);
-                  setAborted(true);
-                },
-                onSettled: () => setConfirmAbort(false),
-              },
+              { onSuccess: () => notify(`The ${name} is off. Everything is as it was before.`), onSettled: () => setAsking(null) },
             )
           }
         >
-          <p>
-            Git restores the branch and working tree to how they were before the {name} started. Conflict resolutions made
-            so far are discarded.
-          </p>
+          <p>Branch and files go back to how they were before the {name}. What you did to resolve conflicts is lost.</p>
         </ConfirmDialog>
       )}
     </div>

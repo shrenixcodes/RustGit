@@ -1,18 +1,16 @@
-import { formatDays, formatMonth, formatWeekday } from "../features/history/time";
+import { formatDays, formatWeekday } from "../features/history/time";
 import type { LogPage } from "../services/types";
 
 /** How many bars the meter shows at a time, and how many squares a bar has. */
 export const COLUMNS = 30;
 export const ROWS = 8;
 
-export type MeterUnit = "day" | "week" | "month";
-
 export interface Person {
   name: string;
   email: string;
 }
 
-/** What was committed on one day, in one week or in one month. */
+/** What was committed on one day. */
 export interface Span {
   commits: number;
   /** Who wrote them, the most recent one first. */
@@ -20,17 +18,14 @@ export interface Span {
 }
 
 export interface Meter {
-  unit: MeterUnit;
-  /** By how many days, weeks or months ago; those without commits are not in it. */
+  /** By how many days ago; those without commits are not in it. */
   spans: ReadonlyMap<number, Span>;
-  /** How many of them, from the present one back, are complete: the history is read page by page. */
+  /** How many days, from today back, are complete: the history is read page by page. */
   known: number;
   /** Whether the history begins within the known ones. */
   whole: boolean;
 }
 
-/** As many bars with something in them make a picture; with fewer the meter counts in longer spans. */
-const ENOUGH = 4;
 /** No more commits than this are counted, however much of the history is loaded. */
 export const COUNTED = 20_000;
 const DAY = 86_400_000;
@@ -38,16 +33,11 @@ const NOTHING: Span = { commits: 0, people: [] };
 
 const midnight = (date: Date): number => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 
-/** Bars between the commit and now: 0 for today, this week or this month. */
-function ago(seconds: number, unit: MeterUnit, now: Date): number {
-  const date: Date = new Date(seconds * 1000);
-  if (unit === "month") return (now.getFullYear() - date.getFullYear()) * 12 + now.getMonth() - date.getMonth();
-  // A day with a change of the clocks is an hour shorter or longer.
-  const days: number = Math.round((midnight(now) - midnight(date)) / DAY);
-  return unit === "day" ? days : Math.floor(days / 7);
-}
+/** Days between the commit and now: 0 for today. A day with a change of the clocks is an hour shorter or longer. */
+const ago = (seconds: number, now: Date): number => Math.round((midnight(now) - midnight(new Date(seconds * 1000))) / DAY);
 
-function measure(pages: readonly LogPage[], unit: MeterUnit, now: Date): Meter {
+/** Commits per day. */
+export function readMeter(pages: readonly LogPage[], now: Date = new Date()): Meter {
   const spans: Map<number, { commits: number; people: Map<string, Person> }> = new Map();
   let counted = 0;
   let last: number | null = null;
@@ -56,7 +46,7 @@ function measure(pages: readonly LogPage[], unit: MeterUnit, now: Date): Meter {
     for (const commit of page.commits) {
       if (++counted > COUNTED) break;
       // A clock that is ahead writes commits of tomorrow.
-      const column: number = Math.max(0, ago(commit.committerTime, unit, now));
+      const column: number = Math.max(0, ago(commit.committerTime, now));
       // Git stores any number as a date, also those that are none.
       if (Number.isNaN(column)) continue;
       last = column;
@@ -72,14 +62,13 @@ function measure(pages: readonly LogPage[], unit: MeterUnit, now: Date): Meter {
   // The day of the last commit that is loaded may have more of them.
   const known: number = more && last !== null ? Math.max(1, last) : oldest + 1;
   return {
-    unit,
     known,
     whole: !more,
     spans: new Map([...spans].filter(([column]) => column < known).map(([column, { commits, people }]) => [column, { commits, people: [...people.values()] }])),
   };
 }
 
-/** The span that many bars ago; null where the history has not been read. */
+/** The day that many bars ago; null where the history has not been read. */
 export function spanAt(meter: Meter, column: number): Span | null {
   return meter.spans.get(column) ?? (meter.whole || column < meter.known ? NOTHING : null);
 }
@@ -97,16 +86,6 @@ export const columnAt = (slot: number, back: number): number => back + COLUMNS -
 /** How far back the meter goes. While there is `more` to read it goes on into what is not known yet. */
 export const furthest = (meter: Meter, more: boolean): number => (more ? meter.known : Math.max(0, meter.known - COLUMNS));
 
-const lit = (meter: Meter): number => barsOf(meter).filter((bar) => bar > 0).length;
-
-/** Commits per day; where there have been few lately, per week or per month. */
-export function readMeter(pages: readonly LogPage[], now: Date = new Date()): Meter {
-  const day: Meter = measure(pages, "day", now);
-  if (lit(day) >= ENOUGH) return day;
-  const others: Meter[] = [measure(pages, "week", now), measure(pages, "month", now)];
-  return others.find((meter) => lit(meter) >= ENOUGH) ?? [day, ...others].reduce((best, meter) => (lit(meter) > lit(best) ? meter : best));
-}
-
 /** Commits in the bars that are shown. */
 export function commitsIn(meter: Meter, back = 0): number {
   let commits = 0;
@@ -114,23 +93,14 @@ export function commitsIn(meter: Meter, back = 0): number {
   return commits;
 }
 
-/** First and last day of the span that many bars ago. */
-function daysOf(unit: MeterUnit, column: number, now: Date): [Date, Date] {
-  const [year, month, day] = [now.getFullYear(), now.getMonth(), now.getDate()];
-  if (unit === "month") return [new Date(year, month - column, 1), column === 0 ? now : new Date(year, month - column + 1, 0)];
-  const last: Date = new Date(year, month, day - column * (unit === "week" ? 7 : 1));
-  return [unit === "week" ? new Date(last.getFullYear(), last.getMonth(), last.getDate() - 6) : last, last];
-}
+const dayAt = (column: number, now: Date): Date => new Date(now.getFullYear(), now.getMonth(), now.getDate() - column);
 
 /** "commits, last 30 days", or from when to when for those before. */
-export function describeMeter({ unit, known, whole }: Meter, back = 0, now: Date = new Date()): string {
-  if (back > 0) return formatDays(daysOf(unit, back + COLUMNS - 1, now)[0], daysOf(unit, back, now)[1]);
+export function describeMeter({ known, whole }: Meter, back = 0, now: Date = new Date()): string {
+  if (back > 0) return formatDays(dayAt(back + COLUMNS - 1, now), dayAt(back, now));
   const shown: number = whole ? COLUMNS : Math.min(COLUMNS, known);
-  return shown === 1 ? `commits ${unit === "day" ? "today" : `this ${unit}`}` : `commits, last ${shown} ${unit}s`;
+  return shown === 1 ? "commits today" : `commits, last ${shown} days`;
 }
 
-/** When the bar is: "Wed, 30 Dec 2026", or the days of a week, or a month. */
-export function describeColumn(unit: MeterUnit, column: number, now: Date = new Date()): string {
-  const [first, last] = daysOf(unit, column, now);
-  return unit === "week" ? formatDays(first, last) : unit === "day" ? formatWeekday(first) : formatMonth(first);
-}
+/** When the bar is: "Wed, 30 Dec 2026". */
+export const describeColumn = (column: number, now: Date = new Date()): string => formatWeekday(dayAt(column, now));

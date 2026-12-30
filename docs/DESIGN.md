@@ -78,7 +78,7 @@ colour value. The light theme is the device in pale grey, the dark one the same
 device in anthracite. The deep workspace is the dark theme with the light down.
 
 - **Orange means now.** It is the key for the next commit and its ring, the
-  light on a key, the commit that is checked out, the newest week on the meter,
+  light on a key, the commit that is checked out, today on the meter,
   and the one button that helps in a dialog, a page or a banner. A second
   orange button in the same view is a mistake.
 - **Ink means here.** The file, the page or the position that is chosen stands

@@ -10,7 +10,7 @@ const page = (days: readonly number[], hasMore = false): LogPage => ({ commits: 
 describe("the meter", () => {
   it("counts the commits of every day, today at the right", () => {
     const meter = readMeter([page([0, 0, 0, 1, 3, 3, 29, 30])], NOW);
-    expect(meter).toMatchObject({ unit: "day", known: 31, whole: true });
+    expect(meter).toMatchObject({ known: 31, whole: true });
     expect(commitsIn(meter)).toBe(7);
     const bars = barsOf(meter);
     expect([bars.at(-1), bars.at(-2), bars.at(-3), bars.at(-4), bars[0]]).toEqual([3, 1, 0, 2, 1]);
@@ -32,14 +32,13 @@ describe("the meter", () => {
     expect(describeMeter(readMeter([page(new Array<number>(300).fill(0), true)], NOW))).toBe("commits today");
   });
 
-  it("looks further back where little has happened lately", () => {
-    const weeks = readMeter([page([1, 2, 9, 30, 45])], NOW);
-    expect(weeks.unit).toBe("week");
-    expect(commitsIn(weeks)).toBe(5);
-    expect(barsOf(weeks).slice(-7)).toEqual([1, 0, 1, 0, 0, 1, 2]);
-    expect(describeMeter(readMeter([page([200, 260, 320, 400])], NOW))).toBe("commits, last 30 months");
-    // One commit is a picture as well, and none is a dark meter.
-    expect(readMeter([page([2])], NOW).unit).toBe("day");
+  it("stays with days where little has happened lately", () => {
+    const meter = readMeter([page([1, 2, 45])], NOW);
+    expect(commitsIn(meter)).toBe(2);
+    expect(barsOf(meter).slice(-3)).toEqual([1, 1, 0]);
+    expect(furthest(meter, false)).toBe(16);
+    expect(barsOf(meter, 16)[0]).toBe(1);
+    expect(describeMeter(meter)).toBe("commits, last 30 days");
     expect(commitsIn(readMeter([], NOW))).toBe(0);
   });
 
@@ -67,8 +66,6 @@ describe("the meter", () => {
   });
 
   it("says when a bar is", () => {
-    expect(describeColumn("day", 1, NOW)).toMatch(/Sat.*26/);
-    expect(describeColumn("week", 0, NOW)).toMatch(/21.*27/);
-    expect(describeColumn("month", 12, NOW)).toBe("December 2025");
+    expect(describeColumn(1, NOW)).toMatch(/Sat.*26/);
   });
 });

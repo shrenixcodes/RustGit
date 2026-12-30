@@ -88,7 +88,7 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
   };
 
   const label: string = meter.spans.size === 0 ? "no commits yet" : describeMeter(meter, back);
-  const when: string = describeColumn(meter.unit, column);
+  const when: string = describeColumn(column);
   const what: string = span === null ? "not read yet" : count(span.commits);
   return (
     <div
@@ -128,7 +128,7 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
 }
 
 function Squares({ bars, back, slot }: { bars: readonly number[]; back: number; slot: number | null }) {
-  // Only the present day, week or month is orange.
+  // Only today is orange.
   const past: readonly number[] = back === 0 ? bars.slice(0, -1) : bars;
   return (
     <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0">

@@ -166,7 +166,7 @@ function Progress({ work, operation }: { work: Work; operation: NetworkOperation
   const [stopping, setStopping] = useState<boolean>(false);
   return (
     <div className="flex h-full flex-col justify-between">
-      <ProgressSquares work={work} rows={8} />
+      <ProgressSquares work={work} rows={7} />
       <span className="rg-print flex items-center">
         <span title={work.words} className="rg-figures min-w-0 flex-1 truncate">
           {work.words}

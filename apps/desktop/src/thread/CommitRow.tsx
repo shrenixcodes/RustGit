@@ -7,9 +7,9 @@ import { RefNames } from "../features/history/RefNames";
 import { formatAbsolute, formatRelative, isoTime } from "../features/history/time";
 
 /** The part of a row that is highlighted: from the text to the edge, never the lines. Under a page nobody sees it, see `.rg-rail`. */
-export function rowTone(focused: boolean, covered: boolean): string {
+export function rowTone(focused: boolean, covered: boolean, marked: boolean = false): string {
   if (covered) return "";
-  return focused ? "bg-selection group-focus-visible/tree:outline-2 group-focus-visible/tree:-outline-offset-2 group-focus-visible/tree:outline-focus" : "group-hover/row:bg-hover";
+  return focused ? "bg-selection group-focus-visible/tree:outline-2 group-focus-visible/tree:-outline-offset-2 group-focus-visible/tree:outline-focus" : marked ? "bg-fill group-hover/row:bg-selection" : "group-hover/row:bg-hover";
 }
 
 interface CommitRowProps {
@@ -41,6 +41,8 @@ interface CommitRowProps {
   /** A page is open, and everything but the lines is under it. */
   covered: boolean;
   focused: boolean;
+  /** Of the day that somebody asked for. */
+  marked: boolean;
   unfolded: boolean;
   onToggle: (id: NodeId) => void;
 }
@@ -49,7 +51,7 @@ interface CommitRowProps {
 const START = 8;
 
 /** One commit of the thread. */
-export const CommitRow = memo(function CommitRow({ id, node, top, height, position, count, commit, graph, above, below, hidden, laneWidth, contentLeft, head, headState, refs, map, next, narrow, covered, focused, unfolded, onToggle }: CommitRowProps) {
+export const CommitRow = memo(function CommitRow({ id, node, top, height, position, count, commit, graph, above, below, hidden, laneWidth, contentLeft, head, headState, refs, map, next, narrow, covered, focused, marked, unfolded, onToggle }: CommitRowProps) {
   const detachedHere: boolean = headState?.kind === "detached" && headState.oid === commit.oid;
   const hasRefs: boolean = detachedHere || (refs !== undefined && refs.length > 0);
   const merge: boolean = commit.parents.length > 1;
@@ -81,7 +83,7 @@ export const CommitRow = memo(function CommitRow({ id, node, top, height, positi
       className="group/row absolute right-0 left-0 cursor-default"
     >
       {graph !== undefined && <GraphCell row={graph} above={above} below={below} width={contentLeft} height={height} laneWidth={laneWidth} head={head} open={unfolded} next={next} top={top} />}
-      <div className={`absolute inset-y-0 right-2 flex items-center gap-3 rounded-lg px-3 ${rowTone(focused, covered)}`} style={{ left: contentLeft - 12 }}>
+      <div className={`absolute inset-y-0 right-2 flex items-center gap-3 rounded-lg px-3 ${rowTone(focused, covered, marked)}`} style={{ left: contentLeft - 12 }}>
         <span className={`rg-row-title truncate ${(map && !hasRefs) || merge ? "text-fg-secondary" : "text-fg"}`} style={{ minWidth: `${Math.min(commit.summary.length, START)}ch` }}>
           {commit.summary}
         </span>

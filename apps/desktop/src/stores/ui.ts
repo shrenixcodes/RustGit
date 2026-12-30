@@ -26,6 +26,12 @@ export interface OpenFailure {
   error: IpcError;
 }
 
+/** When a day begins and ends, in Unix seconds. */
+export interface DayBounds {
+  start: number;
+  end: number;
+}
+
 /** Transient UI state that is not persisted. */
 interface UiState {
   switcher: Switcher;
@@ -61,9 +67,11 @@ interface UiState {
   /** Opens the compare sheet on two revisions. */
   openCompare: (base: string, head: string) => void;
   /** A commit to open in the history or on the map, wherever it is. */
-  reveal: { oid: string; on: Zoom } | null;
+  reveal: { oid: string; on: Zoom; day?: DayBounds } | null;
   /** Leaves whatever is open for a commit. */
   revealCommit: (oid: string, on?: Zoom) => void;
+  /** Goes to the commits of a day in the history, `oid` being the first of them. */
+  revealDay: (oid: string, day: DayBounds) => void;
   /** Opens one of the two lists, and leaves whatever covers them. */
   setSwitcher: (switcher: Switcher) => void;
   setForm: (form: RepositoryForm, folder?: string) => void;
@@ -112,6 +120,7 @@ export const useUi = create<UiState>()((set) => ({
   openCompare: (base: string, head: string) => set({ compare: { base, head }, sheet: "compare" }),
   reveal: null,
   revealCommit: (oid: string, on: Zoom = "thread") => set({ reveal: { oid, on }, search: "", searchOpen: false, sheet: null, paletteOpen: false }),
+  revealDay: (oid: string, day: DayBounds) => set({ reveal: { oid, on: "thread", day }, search: "", searchOpen: false, sheet: null, paletteOpen: false }),
   setSwitcher: (switcher: Switcher) => set(switcher === null ? { switcher } : { switcher, sheet: null, paletteOpen: false }),
   setForm: (form: RepositoryForm, folder?: string) => set({ form, formFolder: folder ?? null, switcher: null }),
   setPaletteOpen: (paletteOpen: boolean) => set({ paletteOpen, switcher: null }),

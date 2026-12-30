@@ -836,6 +836,12 @@
     --rg-focus: Highlight !important;
     --rg-screen-off: Canvas !important;
     --rg-screen-push: CanvasText !important;
+    --rg-screen-person-0: CanvasText !important;
+    --rg-screen-person-1: CanvasText !important;
+    --rg-screen-person-2: CanvasText !important;
+    --rg-screen-person-3: CanvasText !important;
+    --rg-screen-person-4: CanvasText !important;
+    --rg-screen-person-5: CanvasText !important;
     --rg-screen-now: Highlight !important;
   }
   /* The filled button: the system would draw its own background behind the text, in the colour of the text. */

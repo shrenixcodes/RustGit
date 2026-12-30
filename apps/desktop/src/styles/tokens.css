@@ -89,6 +89,13 @@
   --rg-screen-good: #7ddcab;
   --rg-screen-bad: #ff9c8a;
   --rg-screen-off: #1b2123;
+  /* Who committed, on the display. Where several did, these are blended. */
+  --rg-screen-person-0: #63b8ff;
+  --rg-screen-person-1: #f4d03f;
+  --rg-screen-person-2: #ff7eb6;
+  --rg-screen-person-3: #4fd08a;
+  --rg-screen-person-4: #b197fc;
+  --rg-screen-person-5: #e4ebe6;
 
   /* Diffs. "word" marks what changed inside a line. */
   --rg-diff-add-bg: #17352a;
@@ -241,6 +248,13 @@
   --rg-screen-good: #7ddcab;
   --rg-screen-bad: #ff9c8a;
   --rg-screen-off: #23292c;
+  /* Who committed, on the display. Where several did, these are blended. */
+  --rg-screen-person-0: #63b8ff;
+  --rg-screen-person-1: #f4d03f;
+  --rg-screen-person-2: #ff7eb6;
+  --rg-screen-person-3: #4fd08a;
+  --rg-screen-person-4: #b197fc;
+  --rg-screen-person-5: #e4ebe6;
 
   --rg-diff-add-bg: #e4f5ea;
   --rg-diff-add-word: #b4e5c6;

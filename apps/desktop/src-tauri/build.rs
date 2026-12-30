@@ -77,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "github_sign_out",
     "github_list_repositories",
     "github_create_repository",
+    "github_commit_author",
     "open_github_page",
 ];
 

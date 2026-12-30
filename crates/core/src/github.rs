@@ -348,6 +348,57 @@ pub fn create_repository(
         .map_err(|_| GithubError::Protocol("unreadable repository reply".to_owned()))
 }
 
+/// `owner/name` of a remote on github.com, whichever way its address is written.
+pub fn repository_of(url: &str) -> Option<String> {
+    let url: &str = url.trim();
+    let (authority, path): (&str, &str) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => url.split_once(':')?,
+    };
+    let host: &str = authority.rsplit('@').next()?.split(':').next()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let path: &str = path.trim_matches('/');
+    let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// The account GitHub knows the author of a commit by. `None` when the address
+/// belongs to no account, or when GitHub does not have or show the commit.
+pub fn commit_author(
+    http: &dyn Http,
+    token: &str,
+    repository: &str,
+    oid: &str,
+) -> Result<Option<String>, GithubError> {
+    if oid.is_empty() || !oid.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(GithubError::Rejected("not the id of a commit".to_owned()));
+    }
+    let url: String = format!("{API}/repos/{repository}/commits/{oid}");
+    let (status, text): (u16, String) = http.api("GET", &url, token, None)?;
+    match status {
+        200 => {}
+        404 | 409 | 422 => return Ok(None),
+        401 => return Err(GithubError::Unauthorized),
+        _ => {
+            return Err(GithubError::Rejected(
+                refusal(&text).unwrap_or_else(|| format!("status {status}")),
+            ));
+        }
+    }
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| GithubError::Protocol("unreadable commit reply".to_owned()))?;
+    Ok(value["author"]["login"].as_str().map(str::to_owned))
+}
+
 /// Where the access token lives between runs.
 pub trait TokenStore: Send + Sync {
     fn load(&self) -> Result<Option<String>, GithubError>;
@@ -793,6 +844,53 @@ mod tests {
         let repositories = list_repositories(&http, "t", 1).expect("list");
         assert_eq!(repositories.len(), 1);
         assert_eq!(repositories[0].full_name, "o/r");
+    }
+
+    #[test]
+    fn finds_the_repository_in_the_address_of_a_remote() {
+        for url in [
+            "https://github.com/octo/app.git",
+            "https://user@github.com/octo/app/",
+            "git@github.com:octo/app.git",
+            "ssh://git@github.com:22/octo/app",
+        ] {
+            assert_eq!(repository_of(url).as_deref(), Some("octo/app"), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/octo/app.git",
+            "https://github.com.evil.io/octo/app",
+            "https://github.com/octo",
+            "https://github.com/octo/app/../../user",
+            "https://github.com/octo/app?x=1",
+            "D:/projects/app",
+        ] {
+            assert_eq!(repository_of(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn names_the_account_of_an_author() {
+        let author = |status: u16, body: &str| {
+            commit_author(
+                &Scripted::new(&[], (status, body)),
+                "",
+                "octo/app",
+                "abc123",
+            )
+        };
+        assert_eq!(
+            author(200, r#"{"author":{"login":"octo"}}"#).expect("author"),
+            Some("octo".to_owned())
+        );
+        // An address that belongs to no account, and a commit that was not pushed.
+        assert_eq!(author(200, r#"{"author":null}"#).expect("none"), None);
+        assert_eq!(author(422, "{}").expect("unknown"), None);
+        assert!(matches!(
+            author(403, r#"{"message":"rate limit"}"#),
+            Err(GithubError::Rejected(message)) if message == "rate limit"
+        ));
+        let http = Scripted::new(&[], (200, "{}"));
+        assert!(commit_author(&http, "", "octo/app", "../x").is_err());
     }
 
     #[test]

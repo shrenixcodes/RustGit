@@ -12,9 +12,11 @@ use rustgit_core::github::{
     self, DeviceCode, GithubAccount, GithubError, GithubRepository, Http, TokenStore, UreqHttp,
 };
 use rustgit_core::{CommandError, CommandResult, ErrorKind};
+use rustgit_git_engine::remote::{self, Remote};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
+use super::changes::read;
 use crate::state::{AppState, blocking};
 
 pub const SIGN_IN_EVENT: &str = "github-sign-in-finished";
@@ -248,6 +250,36 @@ pub async fn github_create_repository(
         with_token(&github, |http, token| {
             github::create_repository(http, token, name.trim(), description.as_deref(), private)
         })
+    })
+    .await
+}
+
+/// The GitHub account behind a commit, for repositories with a remote there.
+/// Without a sign-in it is asked anonymously, which does for public ones.
+#[tauri::command]
+pub async fn github_commit_author(
+    state: State<'_, AppState>,
+    id: i64,
+    oid: String,
+) -> CommandResult<Option<String>> {
+    let mut remotes: Vec<Remote> = read(&state, id, remote::list_remotes).await?;
+    remotes.sort_by_key(|remote| remote.name != "origin");
+    let Some(repository) = remotes
+        .iter()
+        .filter_map(|remote| remote.fetch_url.as_deref())
+        .find_map(github::repository_of)
+    else {
+        return Ok(None);
+    };
+    let github: Arc<GithubState> = Arc::clone(&state.github);
+    blocking(move || {
+        let token: String = github
+            .store
+            .load()
+            .map_err(command_error)?
+            .unwrap_or_default();
+        github::commit_author(github.http.as_ref(), &token, &repository, &oid)
+            .map_err(command_error)
     })
     .await
 }

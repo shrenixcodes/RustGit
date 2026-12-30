@@ -114,7 +114,7 @@ function State({ repositoryId, snapshot, compact, work }: { repositoryId: number
           ))}
           {plan.meter && (
             <div style={{ width: METER_WIDTH }} className="shrink-0">
-              {work === null ? <CommitMeter repositoryId={repositoryId} /> : <Progress work={work} operation={operation} />}
+              {work === null ? <CommitMeter key={repositoryId} repositoryId={repositoryId} /> : <Progress work={work} operation={operation} />}
             </div>
           )}
         </>

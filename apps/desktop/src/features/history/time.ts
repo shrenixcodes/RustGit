@@ -9,6 +9,8 @@ const clock: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { timeStyle: 
 const seconds: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { timeStyle: "medium" });
 const dayAndClock: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const day: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric" });
+const weekday: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+const month: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric" });
 const complete: Intl.DateTimeFormat = new Intl.DateTimeFormat(LOCALE, { dateStyle: "full", timeStyle: "short" });
 
 function dateOf(seconds: number): Date | null {
@@ -35,6 +37,14 @@ export function formatAbsolute(seconds: number): string {
   const date: Date | null = dateOf(seconds);
   return date === null ? `unknown date (${seconds})` : complete.format(date);
 }
+
+/** One day, with its name. */
+export const formatWeekday = (date: Date): string => weekday.format(date);
+
+export const formatMonth = (date: Date): string => month.format(date);
+
+/** From one day to another, without saying twice what they share. */
+export const formatDays = (first: Date, last: Date): string => day.formatRange(first, last);
 
 /** The time of day to the second, for a list of what has just happened. */
 export function formatClock(milliseconds: number): string {

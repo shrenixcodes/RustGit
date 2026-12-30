@@ -115,6 +115,7 @@ pub fn run() {
             commands::github::github_sign_out,
             commands::github::github_list_repositories,
             commands::github::github_create_repository,
+            commands::github::github_commit_author,
             commands::system::get_settings,
             commands::system::set_theme,
             commands::system::check_for_update,

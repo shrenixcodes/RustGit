@@ -21,6 +21,7 @@
     "allow-github-sign-out",
     "allow-github-list-repositories",
     "allow-github-create-repository",
+    "allow-github-commit-author",
     "allow-get-settings",
     "allow-set-theme",
     "allow-check-for-update",

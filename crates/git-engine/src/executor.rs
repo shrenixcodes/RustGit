@@ -555,7 +555,15 @@ fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
     {
         use rustix::process::{Pid, Signal, kill_process_group};
-        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+        // macOS can miss a process that is being forked while the group is
+        // signalled. `child` is not reaped yet, so its group id is still ours.
+        let rounds: u32 = if cfg!(target_os = "macos") { 5 } else { 1 };
+        for round in 0..rounds {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+        }
     }
     let _ = child.kill();
 }

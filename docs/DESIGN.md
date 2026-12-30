@@ -159,8 +159,9 @@ are why it does:
 5. No component library, no animation library, no icon font. A new dependency
    needs a reason that outweighs its size.
 6. A query that nobody looks at is forgotten after 60 to 90 seconds.
-7. The meter shows what the history has read anyway. The device asks Git for
-   nothing of its own.
+7. The meter shows what the history has read anyway. It reads further only
+   when somebody turns it back to days that are not read yet, and asks GitHub
+   for the account of an author only when the pointer rests on one of their days.
 
 ## Words
 

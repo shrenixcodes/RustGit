@@ -250,6 +250,8 @@ export const ipc = {
   githubListRepositories: (page: number): Promise<GithubRepository[]> => call("github_list_repositories", { page }),
   githubCreateRepository: (name: string, isPrivate: boolean, description?: string): Promise<GithubRepository> =>
     call("github_create_repository", { name, private: isPrivate, description: description?.trim() || null }),
+  /** The account behind a commit; null when GitHub knows none, or not the commit. */
+  githubCommitAuthor: (id: number, oid: string): Promise<string | null> => call("github_commit_author", { id, oid }),
   respondCredential: (requestId: string, answer: string | null): Promise<boolean> =>
     call("respond_credential", { requestId, answer }),
 

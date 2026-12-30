@@ -4,7 +4,7 @@
 
 A lightweight, fast, cross-platform Git desktop client built with Rust, Tauri 2, React, and the Git CLI directly—combining one continuous history, commits that open code first, side-by-side conflict resolution, and full keyboard control in a small native binary.
 
-> **Status: 0.5.0.** Installers for Windows, macOS, and Linux are available on the
+> **Status: 0.5.8.** Installers for Windows, macOS, and Linux are available on the
 > [releases page](https://github.com/shrenixcodes/RustGit/releases) (currently unsigned,
 > so OS Gatekeeper/SmartScreen warnings appear on first launch). RustGit also checks
 > GitHub Releases for newer versions. On Windows and macOS, RustGit prepares the

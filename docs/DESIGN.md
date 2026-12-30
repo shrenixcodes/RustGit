@@ -78,7 +78,7 @@ colour value. The light theme is the device in pale grey, the dark one the same
 device in anthracite. The deep workspace is the dark theme with the light down.
 
 - **Orange means now.** It is the key for the next commit and its ring, the
-  light on a key, the commit that is checked out, today on the meter,
+  light on a key, the commit that is checked out, the ring around today on the meter,
   and the one button that helps in a dialog, a page or a banner. A second
   orange button in the same view is a mistake.
 - **Ink means here.** The file, the page or the position that is chosen stands
@@ -86,6 +86,9 @@ device in anthracite. The deep workspace is the dark theme with the light down.
 - Green, red and amber text means success, danger and attention, always beside
   a word or a sign. Nothing is said by colour alone.
 - The two sides of a conflict are never green or red: both are right.
+- On the meter a square is a day, in the colour of who committed. Where several
+  did, their colours are blended by how much each of them did. More commits are
+  brighter. The names, with their colours, stand beside the pointer.
 - Lines keep apart for all common kinds of colour blindness.
 
 `styles/tokens.test.ts` reads the file and fails when a pair gets too weak:
@@ -159,9 +162,10 @@ are why it does:
 5. No component library, no animation library, no icon font. A new dependency
    needs a reason that outweighs its size.
 6. A query that nobody looks at is forgotten after 60 to 90 seconds.
-7. The meter shows what the history has read anyway. It reads further only
-   when somebody turns it back to days that are not read yet, and asks GitHub
-   for the account of an author only when the pointer rests on one of their days.
+7. The meter shows what the history has read. For the weeks that are shown at
+   first it reads up to 1,200 commits, and further only when somebody turns it
+   back. It asks GitHub for the account of an author only when the pointer
+   rests on one of their days.
 
 ## Words
 

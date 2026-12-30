@@ -16,7 +16,7 @@ import type { HeadState, LogPage, RefEntry, StatusSnapshot } from "../services/t
 import { askGit } from "../stores/gitAction";
 import { notify } from "../stores/notices";
 import { leadFor, rowHeightFor, usePreferences } from "../stores/preferences";
-import { useUi } from "../stores/ui";
+import { useUi, type DayBounds } from "../stores/ui";
 import { LOOSE_END, oidOf, useWorkspace, type NodeId } from "../stores/workspace";
 import { BranchesHere } from "./BranchesHere";
 import { CommitPage } from "./CommitPage";
@@ -182,7 +182,9 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   };
 
   // Reveal: page in history until a requested commit is loaded (bounded).
-  const [reveal, setReveal] = useState<{ oid: string; open: boolean } | null>(null);
+  const [reveal, setReveal] = useState<{ oid: string; open: boolean; day?: DayBounds | undefined } | null>(null);
+  /** The day whose commits are marked, until somebody goes on to another one. */
+  const [marked, setMarked] = useState<DayBounds | null>(null);
 
   // What is open. It stays open while its row is looked for, after a search for example.
   const unfoldedIndex: number = unfolded === null ? -1 : (indexById.get(unfolded) ?? -1);
@@ -277,6 +279,11 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
         setPassing(false);
         unfold(node);
       } else setFocus(node);
+      if (reveal.day !== undefined) {
+        setMarked(reveal.day);
+        // The day begins at the top, below one row of what came after it.
+        scrollBy(rowTop(indexById.get(node) as number, rowHeight, lead) - rowHeight - (container.current?.scrollTop ?? 0));
+      }
       setReveal(null);
     } else if (hasNextPage && loaded < REVEAL_LIMIT && !isFetchNextPageError) {
       if (!isFetchingNextPage) void fetchNextPage();
@@ -284,16 +291,22 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
       notify(`${reveal.oid.slice(0, 7)} is not among the first ${loaded.toLocaleString("en")} commits.`, { tone: "attention" });
       setReveal(null);
     }
-  }, [reveal, debounced, search, model, indexById, hasNextPage, loaded, isFetchingNextPage, isFetchNextPageError, fetchNextPage, log.isFetching, setFocus, unfold]);
+  }, [reveal, debounced, search, model, indexById, hasNextPage, loaded, isFetchingNextPage, isFetchNextPageError, fetchNextPage, log.isFetching, setFocus, unfold, rowHeight, lead, scrollBy]);
   // Asked for here or elsewhere. Neither the map nor search results show every commit.
   const asked = useUi((state) => state.reveal);
   useEffect(() => {
     if (asked === null) return;
     usePreferences.getState().setZoom(asked.on);
     setDebounced("");
-    setReveal({ oid: asked.oid, open: true });
+    if (asked.day !== undefined) unfold(null);
+    setReveal({ oid: asked.oid, open: asked.day === undefined, day: asked.day });
     useUi.setState({ reveal: null });
-  }, [asked]);
+  }, [asked, unfold]);
+  const focused: ThreadRowModel | undefined = rows[focusIndex];
+  const strayed: boolean = marked !== null && !(focused?.kind === "commit" && isWithin(focused.commit.authorTime, marked));
+  useEffect(() => {
+    if (strayed) setMarked(null);
+  }, [strayed]);
 
   // A repository that was just opened has the keyboard, unless something else has.
   useEffect(() => {
@@ -554,6 +567,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
                         narrow={searching && open !== undefined}
                         covered={open !== undefined && !searching}
                         focused={focus === row.id}
+                        marked={marked !== null && isWithin(row.commit.authorTime, marked)}
                         unfolded={unfolded === row.id}
                         onToggle={onRowClick}
                       />
@@ -624,6 +638,8 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
     </div>
   );
 }
+
+const isWithin = (seconds: number, { start, end }: DayBounds): boolean => seconds >= start && seconds < end;
 
 /** Into the page that is open: to its files or, when it has none, to what scrolls. */
 function enterPage(stage: HTMLElement | null): void {

@@ -58,7 +58,7 @@ const ON_FILL: ReadonlyArray<readonly [text: string, fill: string]> = [
   ...["key", "key-dark"].flatMap((key) => [key, `${key}-hover`].flatMap((face) => [[`${key}-text`, face] as const, [`${key}-sub`, face] as const])),
   // The display, also the parts of it that can be pressed.
   ...["screen", "screen-hover"].flatMap((screen) =>
-    ["text", "strong", "pull", "push", "now", "good", "bad"].map((text) => [`screen-${text}`, screen] as const),
+    ["text", "strong", "pull", "push", "now", "good", "bad", ...REFS.map((person) => `person-${person}`)].map((text) => [`screen-${text}`, screen] as const),
   ),
 ];
 

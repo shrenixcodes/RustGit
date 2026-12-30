@@ -185,6 +185,21 @@ describe("the history", () => {
     expect(document.activeElement).toBe(tree);
   });
 
+  it("goes to the commits of a day, marks them, and closes what is open", async () => {
+    useWorkspace.setState({ focus: LOOSE_END, unfolded: LOOSE_END });
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const tree = await screen.findByRole("tree", { name: "History" });
+    await waitFor(() => expect(within(tree).getAllByRole("treeitem").length).toBeGreaterThan(1));
+    act(() => useUi.getState().revealDay(OID("cc33"), { start: 1_700_000_000, end: 1_700_000_001 }));
+    await waitFor(() => expect(useWorkspace.getState()).toMatchObject({ focus: commitNode(OID("cc33")), unfolded: null }));
+    expect(useUi.getState().reveal).toBeNull();
+    expect(tree.scrollTop).toBeGreaterThan(0);
+    const marked = (): number => tree.querySelectorAll(".bg-fill").length;
+    expect(marked()).toBeGreaterThan(0);
+    act(() => useWorkspace.getState().setFocus(LOOSE_END));
+    await waitFor(() => expect(marked()).toBe(0));
+  });
+
   it("starts with the next commit, then the ones that are made, newest first", async () => {
     renderWithClient(<ThreadView repositoryId={1} />);
     const tree: HTMLElement = await screen.findByRole("tree", { name: "History" });

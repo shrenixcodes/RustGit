@@ -1,67 +1,83 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
 import { useAuthorNames } from "../services/github";
 import { useLogPages } from "../services/queries";
+import { useUi } from "../stores/ui";
+import { focusThread } from "../thread/focusThread";
 import { parseThreadSearch } from "../thread/searchQuery";
-import { COLUMNS, COUNTED, ROWS, barsOf, columnAt, commitsIn, describeColumn, describeMeter, furthest, readMeter, spanAt, type Meter, type Person, type Span } from "./meter";
+import { COLUMNS, COUNTED, ROWS, blend, boundsOf, colourPeople, commitsIn, dayOf, daysAt, describeDay, describeMeter, furthest, levelOf, readMeter, rowOf, weekOf, type Day, type Meter, type Person } from "./meter";
 
 /** The history as it is shown when nobody searches. */
 const EVERYTHING = parseThreadSearch("");
-const EVERY_SQUARE: string = squares(new Array<number>(COLUMNS).fill(ROWS), 0);
-/** How far the wheel turns for one bar, in px. Sideways the bars stay under the fingers. */
+/** How far the wheel turns for one week, in px. Sideways the weeks stay under the fingers. */
 const WHEEL_STEP = 25;
 const SWIPE_STEP = 8;
 /** What a wheel that counts in lines means by one, in px. */
 const LINE = 33;
-/** This many bars are read ahead of those that are shown. */
-const AHEAD = 10;
+/** This many weeks are read ahead of those that are shown. */
+const AHEAD = 4;
+/** To fill the weeks that are shown at first, no more is read than this. Turned back, the meter reads on. */
+const GLANCE = 1_200;
 /** More names than this are only counted. */
 const NAMES = 4;
-/** GitHub is asked for names once the pointer has rested on a bar for this long, in ms. */
+/** GitHub is asked for names once the pointer has rested on a day for this long, in ms. */
 const REST = 150;
-const NOBODY: readonly Person[] = [];
+const NOBODY: Day["people"] = [];
+/** By level, see `levelOf`. */
+const BRIGHTNESS = [0, 0.45, 0.62, 0.8, 1] as const;
 
-/** A path of squares: the lowest `bars[n]` ones of every column. */
-function squares(bars: readonly number[], first: number): string {
-  return bars.flatMap((bar, column) => Array.from({ length: bar }, (_, row) => `M${(first + column) * 8} ${(ROWS - 1 - row) * 8}h6v6h-6z`)).join("");
-}
+const square = (slot: number, row: number): string => `M${slot * 8} ${row * 8}h6v6h-6z`;
+/** Around a square, on whole pixels. */
+const ring = (slot: number, row: number): string => `M${slot * 8 - 0.5} ${row * 8 - 0.5}h7v7h-7z`;
 
 const count = (commits: number): string => `${commits === 0 ? "no" : commits.toLocaleString("en")} ${commits === 1 ? "commit" : "commits"}`;
 
-/** How much has been going on, day by day. The wheel leads to the days before, and each says who committed. */
+/**
+ * A square for every day, in the colour of who committed. The wheel leads to
+ * the weeks before, and a click to the commits of a day in the history.
+ */
 export function CommitMeter({ repositoryId }: { repositoryId: number }) {
   const log = useLogPages(repositoryId, EVERYTHING);
   const { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage } = log;
   const pages = log.data?.pages;
-  const meter: Meter | null = useMemo(() => (pages === undefined ? null : readMeter(pages)), [pages]);
+  const meter: Meter = useMemo(() => readMeter(pages ?? []), [pages]);
+  const colours: ReadonlyMap<Person, number> = useMemo(() => colourPeople(repositoryId, meter), [repositoryId, meter]);
   const loaded: number = useMemo(() => (pages ?? []).reduce((sum, page) => sum + page.commits.length, 0), [pages]);
   const more: boolean = hasNextPage && loaded < COUNTED && !isFetchNextPageError;
-  const limit: number = meter === null ? 0 : furthest(meter, more);
+  const limit: number = furthest(meter, more);
 
   const frame = useRef<HTMLDivElement>(null);
-  /** Turned, but not yet by a whole bar. */
+  /** Turned, but not yet by a whole week. */
   const turned = useRef<number>(0);
   const [wanted, setWanted] = useState<number>(0);
   const back: number = Math.min(wanted, limit);
-  /** The bar that is pointed at, by its place, and where to say so on the screen. */
-  const [at, setAt] = useState<{ slot: number; x: number; y: number } | null>(null);
+  /** The square that is pointed at, by its place, and where to say so on the screen. */
+  const [at, setAt] = useState<{ slot: number; row: number; x: number; y: number } | null>(null);
 
-  const lacking: boolean = back > 0 && meter !== null && meter.known < back + COLUMNS + AHEAD;
+  const lacking: boolean = back > 0 ? weekOf(meter, meter.known) < back + COLUMNS + AHEAD : loaded < GLANCE && weekOf(meter, meter.known) < COLUMNS;
   useEffect(() => {
     if (lacking && more && !isFetching) void fetchNextPage();
   }, [lacking, more, isFetching, fetchNextPage]);
 
-  const column: number = columnAt(at?.slot ?? COLUMNS - 1, back);
-  const span: Span | null = meter === null ? null : spanAt(meter, column);
-  const names: string[] = useNames(repositoryId, at === null ? NOBODY : (span?.people ?? NOBODY));
-  if (meter === null) return <div role="img" aria-label="Commits"><Squares bars={[]} back={0} slot={null} /></div>;
+  const days: number = at === null ? 0 : daysAt(meter, at.slot, at.row, back);
+  const day: Day | null = dayOf(meter, days);
+  const names = useNames(repositoryId, at === null ? NOBODY : (day?.people ?? NOBODY));
+  if (pages === undefined) return <div role="img" aria-label="Commits"><Squares meter={meter} colours={colours} back={0} at={null} /></div>;
 
-  const point = (slot: number): void => {
+  const point = (slot: number, row: number): void => {
     const box: DOMRect | undefined = frame.current?.getBoundingClientRect();
-    if (box !== undefined) setAt({ slot, x: box.left + slot * 8 + 3, y: box.bottom + 8 });
+    if (box !== undefined) setAt({ slot, row, x: box.left + slot * 8 + 3, y: box.bottom + 8 });
   };
-  const onPointer = (event: MouseEvent<HTMLDivElement>): void => {
-    const slot: number = Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left + 1) / 8);
-    point(Math.max(0, Math.min(COLUMNS - 1, slot)));
+  const placeOf = (event: MouseEvent<HTMLDivElement>): [slot: number, row: number] => {
+    const box: DOMRect = event.currentTarget.getBoundingClientRect();
+    const within = (offset: number, places: number): number => Math.max(0, Math.min(places - 1, Math.floor((offset + 1) / 8)));
+    return [within(event.clientX - box.left, COLUMNS), within(event.clientY - box.top, ROWS)];
+  };
+  const onPointer = (event: MouseEvent<HTMLDivElement>): void => point(...placeOf(event));
+  const show = (which: number): void => {
+    const oid: string | null = dayOf(meter, which)?.oid ?? null;
+    if (oid === null) return;
+    useUi.getState().revealDay(oid, boundsOf(meter, which));
+    focusThread();
   };
   const onWheel = (event: WheelEvent<HTMLDivElement>): void => {
     // With Ctrl the wheel zooms.
@@ -70,45 +86,53 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
     const unit: number = event.deltaMode === 0 ? 1 : LINE;
     const sideways: boolean = Math.abs(event.deltaX) > Math.abs(event.deltaY);
     turned.current += sideways ? (-event.deltaX * unit) / SWIPE_STEP : (event.deltaY * unit) / WHEEL_STEP;
-    const bars: number = Math.trunc(turned.current);
-    turned.current -= bars;
-    if (bars !== 0) setWanted((now) => Math.max(0, Math.min(limit, Math.min(now, limit) + bars)));
+    const weeks: number = Math.trunc(turned.current);
+    turned.current -= weeks;
+    if (weeks !== 0) setWanted((now) => Math.max(0, Math.min(limit, Math.min(now, limit) + weeks)));
   };
+  const oldest: number = daysAt(meter, 0, 0, limit);
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const oldest: number = limit + COLUMNS - 1;
-    const columns: Record<string, number> = { ArrowLeft: column + 1, ArrowRight: column - 1, PageUp: column + COLUMNS, PageDown: column - COLUMNS, Home: oldest, End: 0 };
-    const asked: number | undefined = columns[event.key];
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      show(days);
+      return;
+    }
+    const steps: Record<string, number> = { ArrowUp: days + 1, ArrowDown: days - 1, ArrowLeft: days + 7, ArrowRight: days - 7, PageUp: days + COLUMNS * 7, PageDown: days - COLUMNS * 7, Home: oldest, End: 0 };
+    const asked: number | undefined = steps[event.key];
     if (asked === undefined) return;
     event.preventDefault();
     const next: number = Math.max(0, Math.min(oldest, asked));
-    const first: number = Math.min(next, Math.max(back, next - COLUMNS + 1));
+    const week: number = weekOf(meter, next);
+    const first: number = Math.min(week, Math.max(back, week - COLUMNS + 1));
     setWanted(first);
-    point(first + COLUMNS - 1 - next);
+    point(first + COLUMNS - 1 - week, rowOf(meter, next));
   };
 
-  const label: string = meter.spans.size === 0 ? "no commits yet" : describeMeter(meter, back);
-  const when: string = describeColumn(column);
-  const what: string = span === null ? "not read yet" : count(span.commits);
+  const label: string = meter.days.size === 0 ? "no commits yet" : describeMeter(meter, back);
+  const when: string = describeDay(meter, days);
+  const what: string = days < 0 ? "still to come" : day === null ? "not read yet" : count(day.commits);
   return (
     <div
       ref={frame}
       role="slider"
       tabIndex={0}
       aria-label={`${commitsIn(meter, back).toLocaleString("en")} ${label}`}
-      aria-valuemin={-(limit + COLUMNS - 1)}
+      aria-description="Up and down move by a day, left and right by a week. Enter shows the commits of the day."
+      aria-valuemin={-oldest}
       aria-valuemax={0}
-      aria-valuenow={0 - column}
-      aria-valuetext={`${when}: ${[what, ...names].join(", ")}`}
+      aria-valuenow={0 - Math.max(0, days)}
+      aria-valuetext={`${when}: ${[what, ...names.map(({ text }) => text)].join(", ")}`}
       onPointerEnter={onPointer}
       onPointerMove={onPointer}
       onPointerLeave={() => setAt(null)}
+      onClick={(event) => show(daysAt(meter, ...placeOf(event), back))}
       onWheel={onWheel}
       onKeyDown={onKeyDown}
       onBlur={() => setAt(null)}
-      className="flex h-full flex-col justify-between rounded-sm outline-offset-4"
+      className={`flex h-full flex-col justify-between rounded-sm outline-offset-4 ${at !== null && day !== null && day.commits > 0 ? "cursor-pointer" : ""}`}
     >
-      <Squares bars={barsOf(meter, back)} back={back} slot={at?.slot ?? null} />
+      <Squares meter={meter} colours={colours} back={back} at={at} />
       <span className="rg-print truncate">{label}</span>
       {at !== null && (
         <div
@@ -118,37 +142,79 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
         >
           <p className="break-words">
             <span className="font-semibold">{what}</span>
-            {names.map((name) => `, ${name}`).join("")}
+            {names.map(({ text, person }) => (
+              <span key={text}>
+                {", "}
+                {/* On a piece of the display, where these colours belong. */}
+                {person !== null && (
+                  <svg width={12} height={12} className="mr-1 inline-block rounded-xs align-[-2px]">
+                    <path d="M0 0h12v12h-12z" fill="var(--rg-screen)" />
+                    <path d="M3 3h6v6h-6z" fill={`var(--rg-screen-person-${colours.get(person) ?? 0})`} />
+                  </svg>
+                )}
+                {text}
+              </span>
+            ))}
           </p>
-          <p className="text-fg-muted">{when}</p>
+          <p className="text-fg-muted">
+            {when}
+            {day !== null && day.commits > 0 && " · click to show"}
+          </p>
         </div>
       )}
     </div>
   );
 }
 
-function Squares({ bars, back, slot }: { bars: readonly number[]; back: number; slot: number | null }) {
-  // Only today is orange.
-  const past: readonly number[] = back === 0 ? bars.slice(0, -1) : bars;
+function Squares({ meter, colours, back, at }: { meter: Meter; colours: ReadonlyMap<Person, number>; back: number; at: { slot: number; row: number } | null }) {
+  const { dark, unread, lit } = useMemo(() => {
+    let none = "";
+    let unknown = "";
+    /** One path per colour and brightness. */
+    const paths: Map<string, { fill: string; opacity: number; d: string }> = new Map();
+    for (let slot = 0; slot < COLUMNS; slot++) {
+      for (let row = 0; row < ROWS; row++) {
+        const days: number = daysAt(meter, slot, row, back);
+        if (days < 0) continue;
+        const day: Day | null = dayOf(meter, days);
+        if (day === null) unknown += square(slot, row);
+        else none += square(slot, row);
+        if (day === null || day.commits === 0) continue;
+        const fill: string = blend(day.people, colours);
+        const opacity: number = BRIGHTNESS[levelOf(day.commits)] ?? 1;
+        const path = paths.get(`${fill} ${opacity}`) ?? { fill, opacity, d: "" };
+        path.d += square(slot, row);
+        paths.set(`${fill} ${opacity}`, path);
+      }
+    }
+    return { dark: none, unread: unknown, lit: [...paths] };
+  }, [meter, colours, back]);
   return (
-    <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0">
-      <path d={EVERY_SQUARE} fill="var(--rg-screen-off)" />
-      {slot !== null && <path d={squares([ROWS], slot)} fill="var(--rg-screen-text)" fillOpacity={0.35} />}
-      <path d={squares(past, 0)} fill="var(--rg-screen-push)" />
-      {back === 0 && <path d={squares(bars.slice(-1), COLUMNS - 1)} fill="var(--rg-screen-now)" />}
+    <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0 overflow-visible">
+      <path d={dark} fill="var(--rg-screen-off)" />
+      <path d={unread} fill="var(--rg-screen-off)" fillOpacity={0.5} />
+      {lit.map(([key, { fill, opacity, d }]) => (
+        <path key={key} d={d} fill={fill} fillOpacity={opacity} />
+      ))}
+      {/* Orange means now. */}
+      {back === 0 && <path d={ring(COLUMNS - 1, meter.today.getDay())} fill="none" stroke="var(--rg-screen-now)" />}
+      {at !== null && daysAt(meter, at.slot, at.row, back) >= 0 && <path d={ring(at.slot, at.row)} fill="none" stroke="var(--rg-screen-strong)" />}
     </svg>
   );
 }
 
 /** What to call them: by their GitHub accounts where those are known, otherwise by the names in the commits. */
-function useNames(repositoryId: number, people: readonly Person[]): string[] {
-  const [rested, setRested] = useState<readonly Person[]>(NOBODY);
+function useNames(repositoryId: number, people: Day["people"]): Array<{ text: string; person: Person | null }> {
+  const [rested, setRested] = useState<Day["people"]>(NOBODY);
   useEffect(() => {
     const timer: number = window.setTimeout(() => setRested(people), REST);
     return () => window.clearTimeout(timer);
   }, [people]);
-  const known = useAuthorNames(repositoryId, people.slice(0, NAMES), rested === people);
-  // One person can have several addresses.
-  const names: string[] = [...new Map(known.map((name) => [name.toLowerCase(), name])).values()];
-  return people.length > NAMES ? [...names, `${people.length - NAMES} more`] : names;
+  const named = people.slice(0, NAMES);
+  const known: string[] = useAuthorNames(repositoryId, named.map(({ person }) => person), rested === people);
+  const names: Array<{ text: string; person: Person | null }> = named.map(({ person, commits }, index) => {
+    const name: string = known[index] ?? person.name;
+    return { text: people.length > 1 ? `${name} ${commits.toLocaleString("en")}` : name, person };
+  });
+  return people.length > NAMES ? [...names, { text: `${people.length - NAMES} more`, person: null }] : names;
 }

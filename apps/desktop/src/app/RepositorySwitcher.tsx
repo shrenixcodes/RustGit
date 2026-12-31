@@ -3,7 +3,6 @@ import { Check, ChevronDown, Pin } from "lucide-react";
 import { Button } from "../components/Button";
 import { PathText } from "../components/PathText";
 import { Picker, type PickerOption } from "../components/Picker";
-import { Popover } from "../components/Popover";
 import { filterRepositories } from "../features/repositories/filterRepositories";
 import { RepositoryTile } from "../features/repositories/RepositoryTile";
 import { useRepositoryActions } from "../features/repositories/useRepositoryActions";
@@ -12,6 +11,7 @@ import type { RepositoryEntry } from "../services/types";
 import { useUi } from "../stores/ui";
 import { useWorkspace } from "../stores/workspace";
 import { formatShortcut } from "./shortcuts";
+import { SwitcherPopover } from "./SwitcherPopover";
 
 /** The name of the repository on the display, and under it the way to every other one. */
 export function RepositorySwitcher({ compact = false }: { compact?: boolean }) {
@@ -21,10 +21,6 @@ export function RepositorySwitcher({ compact = false }: { compact?: boolean }) {
   const setSwitcher = useUi((state) => state.setSwitcher);
   const trigger = useRef<HTMLButtonElement>(null);
   const current: RepositoryEntry | undefined = repositories.data?.find((entry) => entry.id === activeId);
-  const close = (): void => {
-    setSwitcher(null);
-    trigger.current?.focus();
-  };
 
   return (
     <>
@@ -38,15 +34,12 @@ export function RepositorySwitcher({ compact = false }: { compact?: boolean }) {
         onClick={() => setSwitcher(open ? null : "repository")}
         className={`rg-print relative flex min-w-0 items-center gap-1 rounded-sm before:absolute before:-inset-1 hover:bg-screen-hover hover:text-screen-strong hover:shadow-[0_0_0_4px_var(--rg-screen-hover)] aria-expanded:text-screen-strong ${compact ? "shrink-[2]" : "max-w-full self-start"}`}
       >
-        {/* Next to the branch there is no room for it in a very narrow window. */}
-        <span className={`truncate ${compact && current !== undefined ? "max-[700px]:hidden" : ""}`}>{current?.name ?? "Choose a repository"}</span>
+        <span className="min-w-0 truncate">{current?.name ?? "Choose a repository"}</span>
         <ChevronDown aria-hidden strokeWidth={2.4} className="size-3 shrink-0" />
       </button>
-      {open && (
-        <Popover anchor={trigger} onClose={() => setSwitcher(null)} scrolls={false} className="w-[min(440px,calc(100vw-16px))]">
-          <RepositoryPicker onClose={close} />
-        </Popover>
-      )}
+      <SwitcherPopover open={open} anchor={trigger} onDismiss={() => setSwitcher(null)}>
+        {(onClose) => <RepositoryPicker onClose={onClose} />}
+      </SwitcherPopover>
     </>
   );
 }

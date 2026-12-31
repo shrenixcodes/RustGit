@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, renderHook } from "@testing-library/react";
+import { cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { formatShortcut, isTextInput, matchesShortcut, useNoBrowserHabits, useShortcuts } from "./shortcuts";
 
 function key(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent("keydown", { cancelable: true, ...init });
 }
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  cleanup();
+  document.body.replaceChildren();
+});
 
 describe("formatShortcut", () => {
   it("uses Ctrl on Windows and symbols on macOS", () => {
@@ -99,6 +102,19 @@ describe("useShortcuts", () => {
     page.remove();
     window.dispatchEvent(key({ key: "F8" }));
     expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores global shortcuts while a menu is open", () => {
+    const run = vi.fn();
+    renderHook(() => useShortcuts([{ shortcut: "F8", run }]));
+    const menu: HTMLUListElement = document.createElement("ul");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    window.dispatchEvent(key({ key: "F8" }));
+    expect(run).not.toHaveBeenCalled();
+    menu.remove();
+    window.dispatchEvent(key({ key: "F8" }));
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("runs once while a key is held down", () => {

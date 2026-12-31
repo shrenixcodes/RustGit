@@ -31,6 +31,11 @@ describe("the search for commits", () => {
     const field: HTMLElement = show();
     expect(screen.queryByText("author:ada")).toBeNull();
     await userEvent.click(field);
+    await userEvent.click(screen.getByText("Words in the message, a commit id, or"));
+    expect(document.activeElement).toBe(field);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(field);
+    expect(screen.getByText("author:ada")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /^author:ada/ }));
     expect(useUi.getState().search).toBe("author:");
     expect(document.activeElement).toBe(field);

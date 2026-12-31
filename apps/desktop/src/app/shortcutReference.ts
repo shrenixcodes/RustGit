@@ -1,8 +1,8 @@
 /**
  * Every keyboard shortcut RustGit handles, for the page that lists them ("?").
- * Kept beside the handlers' own lists (AppShell, ThreadView, ReviewList,
+ * Kept beside the handlers' own lists (useGlobalShortcuts, ThreadView, ReviewList,
  * ConflictResolver); `shortcutReference.test.ts` checks the ones that work
- * anywhere against AppShell, so the page cannot drift from what works.
+ * anywhere against useGlobalShortcuts, so the page cannot drift from what works.
  */
 
 export interface ShortcutEntry {
@@ -13,8 +13,6 @@ export interface ShortcutEntry {
 
 export interface ShortcutGroup {
   title: string;
-  /** Where the keys work. */
-  scope?: string;
   entries: readonly ShortcutEntry[];
 }
 

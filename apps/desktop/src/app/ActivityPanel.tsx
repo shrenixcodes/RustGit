@@ -39,7 +39,11 @@ export function ActivityPanel() {
   return (
     <>
       <Splitter panel="activity" label="Resize activity panel" />
-      <section aria-label="Activity" style={{ height }} className={`flex shrink-0 flex-col overflow-hidden rounded-xl bg-surface ${compact ? "mx-2.5 mb-2.5" : "mx-4 mb-3.5"}`}>
+      <section
+        aria-label="Activity"
+        style={{ height: `min(${height}px, calc(100vh - 180px))` }}
+        className={`rg-notice-anim flex shrink-0 flex-col overflow-hidden rounded-xl bg-surface ${compact ? "mx-2.5 mb-2.5" : "mx-4 mb-3.5"}`}
+      >
         <header className="flex shrink-0 items-center gap-2 py-2 pr-2 pl-3">
           <SegmentedControl label="Activity view" options={VIEWS} value={view} onChange={setView} />
           <span className="flex-1" />

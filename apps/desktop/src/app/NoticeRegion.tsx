@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, TriangleAlert, X } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { useNotices, type Notice } from "../stores/notices";
@@ -7,6 +7,8 @@ import { useNotices, type Notice } from "../stores/notices";
 export const NOTICE_MS = 6_000;
 /** With a button there is also something to decide. */
 export const NOTICE_WITH_BUTTON_MS = 12_000;
+/** Promotes the status region into the top layer so clipped/transformed modal dialogs cannot crop it. */
+const TOP_LAYER: boolean = typeof HTMLElement !== "undefined" && "popover" in HTMLElement.prototype;
 
 /**
  * What just happened, in one sentence at the bottom of the window. The region
@@ -14,8 +16,33 @@ export const NOTICE_WITH_BUTTON_MS = 12_000;
  */
 export function NoticeRegion() {
   const notice: Notice | null = useNotices((state) => state.notice);
+  const region = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element: HTMLDivElement | null = region.current;
+    if (!TOP_LAYER || element === null) return;
+    const promote = (): void => {
+      if (!element.isConnected) return;
+      try {
+        if (element.matches(":popover-open")) element.hidePopover();
+        element.showPopover();
+      } catch {
+        // Ignore when detached or unsupported in the current environment.
+      }
+    };
+    promote();
+    // Re-promote after parent dialog `showModal()` effects in the same commit.
+    queueMicrotask(promote);
+  }, [notice]);
+
   return (
-    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-6">
+    <div
+      ref={region}
+      {...(TOP_LAYER ? { popover: "manual" as const } : {})}
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-0 top-auto bottom-6 z-50 m-0 flex w-full max-w-none justify-center overflow-visible border-0 bg-transparent px-6 py-0"
+    >
       {notice !== null && <Pill key={notice.id} notice={notice} />}
     </div>
   );

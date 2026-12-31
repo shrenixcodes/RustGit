@@ -110,6 +110,8 @@ export function useShortcuts(bindings: readonly ShortcutBinding[]): void {
       }
       const binding: ShortcutBinding | undefined = latest.current.find((candidate) => candidate.enabled !== false && matchesShortcut(event, candidate.shortcut));
       if (binding === undefined || (isTextInput(event.target) && binding.allowInInput !== true)) return;
+      // Do not trigger global shortcuts while a menu is open.
+      if (document.querySelector('[role="menu"]') !== null) return;
       // Whatever a shortcut opens or runs would happen behind the modal.
       const open: HTMLElement[] = [...document.querySelectorAll<HTMLElement>("dialog[open]")];
       if (open.some((dialog) => dialog.dataset.page === undefined || binding.allowOverPage !== true)) return;

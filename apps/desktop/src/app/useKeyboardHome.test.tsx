@@ -58,4 +58,29 @@ describe("where the keyboard goes when its place disappears", () => {
     await act(async () => {});
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Second" }));
   });
+
+  it("falls back to a visible keyboard home when the thread is absent", async () => {
+    function StartWindow({ showItem = true, showPage = true }: { showItem?: boolean; showPage?: boolean }) {
+      useKeyboardHome();
+      return (
+        <>
+          <main tabIndex={-1} {...KEYBOARD_HOME}>
+            {showItem && <button type="button">Repo</button>}
+          </main>
+          {showPage && (
+            <div role="group" aria-label="Page" tabIndex={-1} {...KEYBOARD_HOME}>
+              <button type="button">Tab</button>
+            </div>
+          )}
+        </>
+      );
+    }
+    const { rerender } = render(<StartWindow />);
+    focus(screen.getByRole("button", { name: "Tab" }));
+    rerender(<StartWindow showPage={false} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("main")));
+    focus(screen.getByRole("button", { name: "Repo" }));
+    rerender(<StartWindow showItem={false} showPage={false} />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("main")));
+  });
 });

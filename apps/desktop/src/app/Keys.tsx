@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useIsMutating } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, Check, Download, FolderOpen, Plus, RefreshCw, Square } from "lucide-react";
 import { useRepositoryActions } from "../features/repositories/useRepositoryActions";
+import { ignoreRejection } from "../services/events";
 import { cancelOperation, networkActions, sync } from "../services/network";
 import { queryKeys, useRefs } from "../services/queries";
 import { useRemotes } from "../services/repositoryQueries";
@@ -14,8 +15,6 @@ import { DeviceKey } from "./DeviceKey";
 import { commitKey, fetchKey, nextStepFor, pullKey, pushKey, type KeyState, type NextStep } from "./nextStep";
 import { useLastFetch } from "./useWork";
 
-/** A failure to start is told by the network service itself. */
-const ignore = (): void => {};
 /** A key that is still being read says nothing yet. */
 const WAITING: KeyState = { label: "", sub: "", title: "", lit: false, idle: true };
 /** What is over before that need not be stopped; the key would only flicker. */
@@ -43,8 +42,8 @@ export function Keys({ repositoryId, snapshot, compact }: { repositoryId: number
   const push = (): void => {
     if (step === "publish_repository") useUi.getState().setSheet("remotes");
     else if (step === "publish_branch") askGit({ kind: "publish", branch: branch?.head as string });
-    else if (step === "sync") void sync(repositoryId, pullMode).catch(ignore);
-    else void actions.push({ setUpstream: false, forceWithLease: false }).catch(ignore);
+    else if (step === "sync") void sync(repositoryId, pullMode).catch(ignoreRejection);
+    else void actions.push({ setUpstream: false, forceWithLease: false }).catch(ignoreRejection);
   };
 
   const fetched: KeyState = snapshot === undefined || remotes === undefined ? { ...WAITING, label: "fetch" } : fetchKey(remotes, fetchedAt);
@@ -55,9 +54,9 @@ export function Keys({ repositoryId, snapshot, compact }: { repositoryId: number
   return (
     <div role="group" aria-label="Remote and commit" className={frame(compact)}>
       <Stoppable operation={operation} compact={compact}>
-        <DeviceKey icon={RefreshCw} tone="dark" compact={compact} {...said(fetched)} busy={operation?.kind === "fetch"} disabled={fetched.idle || busy} shortcut="Mod+Shift+F" onClick={() => void actions.fetch(null).catch(ignore)} />
+        <DeviceKey icon={RefreshCw} tone="dark" compact={compact} {...said(fetched)} busy={operation?.kind === "fetch"} disabled={fetched.idle || busy} shortcut="Mod+Shift+F" onClick={() => void actions.fetch(null).catch(ignoreRejection)} />
       </Stoppable>
-      <DeviceKey icon={ArrowDown} compact={compact} {...said(pulled)} busy={operation?.kind === "pull"} disabled={pulled.idle || busy} shortcut="Mod+Shift+L" onClick={() => void actions.pull(pullMode).catch(ignore)} />
+      <DeviceKey icon={ArrowDown} compact={compact} {...said(pulled)} busy={operation?.kind === "pull"} disabled={pulled.idle || busy} shortcut="Mod+Shift+L" onClick={() => void actions.pull(pullMode).catch(ignoreRejection)} />
       <DeviceKey icon={ArrowUp} compact={compact} {...said(pushed)} busy={operation?.kind === "push"} disabled={pushed.idle || busy} shortcut="Mod+Shift+U" onClick={push} />
       <DeviceKey icon={Check} tone="accent" compact={compact} {...said(next)} busy={committing} disabled={snapshot === undefined} shortcut="Mod+Enter" onClick={() => useUi.getState().pressCommit()} />
     </div>

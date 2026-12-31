@@ -57,8 +57,12 @@ export function CommitSearch({ compact = false }: { compact?: boolean }) {
           if (event.key === "Escape") {
             closeSearch();
             focusThread();
-          } else if (event.key === "Enter" || event.key === "ArrowDown") focusThread(search.trim() !== "");
-          else return;
+          } else if (event.key === "Enter") {
+            focusThread(search.trim() !== "");
+          } else if (event.key === "ArrowDown") {
+            // Keep search open while hints are visible so ArrowDown does not blur-close an empty field.
+            if (!hints || search !== "") focusThread(search.trim() !== "");
+          } else return;
           event.preventDefault();
         }}
         className="rg-pixel h-9 min-w-0 flex-1 border-b-2 border-screen-push bg-transparent text-screen-push caret-screen-now outline-none"
@@ -79,34 +83,34 @@ export function CommitSearch({ compact = false }: { compact?: boolean }) {
         )}
       </div>
       {hints && search === "" && (
-        <Popover anchor={frame} onClose={() => setHints(false)} className="w-[min(380px,calc(100vw-16px))] p-1.5">
-          <p className="px-2.5 pt-1.5 pb-1 text-sm text-fg-muted">Words in the message, a commit id, or</p>
-          {NARROWERS.map(({ insert, example, text }) => (
+        <Popover anchor={frame} onClose={() => setHints(false)} className="w-[min(380px,calc(100vw-16px))]">
+          {/* Keep keyboard focus inside the input when clicking anywhere in the hints popover. */}
+          <div onMouseDown={(event) => event.preventDefault()} className="p-1.5">
+            <p className="px-2.5 pt-1.5 pb-1 text-sm text-fg-muted">Words in the message, a commit id, or</p>
+            {NARROWERS.map(({ insert, example, text }) => (
+              <button
+                key={insert}
+                type="button"
+                tabIndex={-1}
+                onClick={() => setSearch(insert)}
+                className="flex h-7.5 w-full items-center gap-3 rounded-lg px-2.5 text-left hover:bg-fill"
+              >
+                <span className="w-36 shrink-0 font-mono text-[0.93em]">{example}</span>
+                <span className="truncate text-fg-muted">{text}</span>
+              </button>
+            ))}
             <button
-              key={insert}
               type="button"
               tabIndex={-1}
-              // The field keeps the keyboard.
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setSearch(insert)}
-              className="flex h-7.5 w-full items-center gap-3 rounded-lg px-2.5 text-left hover:bg-fill"
+              onClick={() => setPaletteOpen(true)}
+              className="mt-1.5 flex h-8.5 w-full items-center gap-3 rounded-lg border-t border-divider px-2.5 text-left hover:bg-fill"
             >
-              <span className="w-36 shrink-0 font-mono text-[0.93em]">{example}</span>
-              <span className="truncate text-fg-muted">{text}</span>
+              Commands, branches and repositories…
+              <span className="ml-auto">
+                <Kbd shortcut="Mod+K" plain />
+              </span>
             </button>
-          ))}
-          <button
-            type="button"
-            tabIndex={-1}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setPaletteOpen(true)}
-            className="mt-1.5 flex h-8.5 w-full items-center gap-3 rounded-lg border-t border-divider px-2.5 text-left hover:bg-fill"
-          >
-            Commands, branches and repositories…
-            <span className="ml-auto">
-              <Kbd shortcut="Mod+K" plain />
-            </span>
-          </button>
+          </div>
         </Popover>
       )}
     </div>

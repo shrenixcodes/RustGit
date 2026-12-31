@@ -114,7 +114,7 @@ function State({ repositoryId, snapshot, compact, work }: { repositoryId: number
           ))}
           {plan.meter && (
             <div style={{ width: METER_WIDTH }} className="shrink-0">
-              {work === null ? <CommitMeter key={repositoryId} repositoryId={repositoryId} /> : <Progress work={work} operation={operation} />}
+              {work === null ? <CommitMeter key={repositoryId} repositoryId={repositoryId} /> : <Progress key={operation?.operationId ?? work.label} work={work} operation={operation} />}
             </div>
           )}
         </>
@@ -197,16 +197,16 @@ export function StartDisplay({ reopening, compact }: { reopening: string | null;
   const operation: NetworkOperation | undefined = useVisibleOperation(null);
   const work: Work | null = useWork(null);
   const none: boolean = useRepositories().data?.length === 0;
-  const label: string = reopening !== null ? reopening : none ? "no repository yet" : "no repository open";
+  const label: string = reopening !== null ? "opening…" : none ? "no repository yet" : "no repository open";
   return (
     <div className={FRAME(compact)}>
       <div className={`flex min-w-0 flex-1 ${compact ? "items-center gap-3" : "flex-col justify-between"}`}>
         <span className="rg-print truncate">{label}</span>
-        {reopening === null && <span className={`text-screen-strong ${compact ? "rg-pixel -order-1" : "rg-pixel-large"}`}>RustGit</span>}
+        <span className={`truncate text-screen-strong ${compact ? "rg-pixel -order-1" : "rg-pixel-large"}`}>{reopening ?? "RustGit"}</span>
       </div>
       {work !== null && !compact && (
         <div style={{ width: METER_WIDTH }} className="shrink-0">
-          <Progress work={work} operation={operation} />
+          <Progress key={operation?.operationId ?? work.label} work={work} operation={operation} />
         </div>
       )}
       {work !== null && compact && (

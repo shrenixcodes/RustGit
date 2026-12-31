@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
 import { useAuthorNames } from "../services/github";
 import { useLogPages } from "../services/queries";
 import { useUi } from "../stores/ui";
@@ -44,6 +44,7 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
   const limit: number = furthest(meter, more);
 
   const frame = useRef<HTMLDivElement>(null);
+  const tooltip = useRef<HTMLDivElement>(null);
   /** Turned, but not yet by a whole week. */
   const turned = useRef<number>(0);
   const [wanted, setWanted] = useState<number>(0);
@@ -59,6 +60,25 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
   const days: number = at === null ? 0 : daysAt(meter, at.slot, at.row, back);
   const day: Day | null = dayOf(meter, days);
   const names = useNames(repositoryId, at === null ? NOBODY : (day?.people ?? NOBODY));
+
+  useLayoutEffect(() => {
+    const element: HTMLDivElement | null = tooltip.current;
+    if (element === null || at === null) return;
+    const edge = 8;
+    const width: number = element.offsetWidth;
+    const height: number = element.offsetHeight;
+    const half: number = width / 2;
+    const minX: number = Math.min(edge + half, window.innerWidth / 2);
+    const maxX: number = Math.max(minX, window.innerWidth - edge - half);
+    const left: number = Math.max(minX, Math.min(at.x, maxX));
+    const box: DOMRect | undefined = frame.current?.getBoundingClientRect();
+    const fitsBelow: boolean = at.y + height <= window.innerHeight - edge;
+    const above: number = box === undefined ? at.y : box.top - height - edge;
+    const top: number = fitsBelow || above < edge ? Math.max(edge, Math.min(at.y, window.innerHeight - height - edge)) : above;
+    element.style.left = `${left}px`;
+    element.style.top = `${top}px`;
+  }, [at, names]);
+
   if (pages === undefined) return <div role="img" aria-label="Commits"><Squares meter={meter} colours={colours} back={0} at={null} /></div>;
 
   const point = (slot: number, row: number): void => {
@@ -134,14 +154,15 @@ export function CommitMeter({ repositoryId }: { repositoryId: number }) {
       <span className="rg-print truncate">{label}</span>
       {at !== null && (
         <div
+          ref={tooltip}
           aria-hidden
           style={{ left: at.x, top: at.y }}
-          className="pointer-events-none fixed z-50 w-max max-w-80 -translate-x-1/2 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-sm text-fg shadow-popover"
+          className="rg-popover-anim pointer-events-none fixed z-50 w-max max-w-80 -translate-x-1/2 rounded-lg border border-border bg-elevated px-2.5 py-1.5 text-sm text-fg shadow-popover"
         >
           <p className="break-words">
             <span className="font-semibold">{what}</span>
-            {names.map(({ text, person }) => (
-              <span key={text}>
+            {names.map(({ text, person }, index) => (
+              <span key={person?.email || `${person?.name ?? "more"}-${index}`}>
                 {", "}
                 {/* On a piece of the display, where these colours belong. */}
                 {person !== null && (
@@ -187,6 +208,10 @@ function Squares({ meter, colours, back, at }: { meter: Meter; colours: Readonly
     }
     return { dark: none, unread: unknown, lit: [...paths] };
   }, [meter, colours, back]);
+  const hoveredDays: number | null = at === null ? null : daysAt(meter, at.slot, at.row, back);
+  const hoveredPeople: Day["people"] = hoveredDays === null || hoveredDays < 0 ? NOBODY : (dayOf(meter, hoveredDays)?.people ?? NOBODY);
+  // Matches `blend` in meter.ts: a square is white only when more than 2 distinct colours are present.
+  const hoveredWhite: boolean = new Set(hoveredPeople.map(({ person }) => colours.get(person) ?? 0)).size > 2;
   return (
     <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0">
       <path d={dark} fill="var(--rg-screen-off)" />
@@ -195,7 +220,7 @@ function Squares({ meter, colours, back, at }: { meter: Meter; colours: Readonly
         <path key={key} d={d} fill={fill} fillOpacity={opacity} />
       ))}
       {/* The square that is pointed at keeps its colour, only lighter, or darker where it is white. */}
-      {at !== null && daysAt(meter, at.slot, at.row, back) >= 0 && <path d={square(at.slot, at.row)} fill={(dayOf(meter, daysAt(meter, at.slot, at.row, back))?.people.length ?? 0) > 2 ? "var(--rg-screen)" : "var(--rg-screen-strong)"} fillOpacity={0.35} />}
+      {at !== null && hoveredDays !== null && hoveredDays >= 0 && <path d={square(at.slot, at.row)} fill={hoveredWhite ? "var(--rg-screen)" : "var(--rg-screen-strong)"} fillOpacity={0.35} />}
     </svg>
   );
 }

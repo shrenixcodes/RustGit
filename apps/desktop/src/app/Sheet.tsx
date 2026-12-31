@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, type ReactElement } from "react";
+import { lazy, Suspense, useRef, type KeyboardEvent, type ReactElement } from "react";
 import { CloseKey } from "../components/CloseKey";
+import { useModalDialog } from "../components/useModalDialog";
 import { RepositoriesView } from "../features/repositories/RepositoriesView";
 import { useRepositories } from "../services/queries";
 import { NoticeRegion } from "./NoticeRegion";
@@ -39,31 +40,37 @@ const OF_APP: readonly PageEntry[] = [
 export function Sheet() {
   const sheet: SheetKind = useUi((state) => state.sheet);
   const setSheet = useUi((state) => state.setSheet);
+  const paletteOpen: boolean = useUi((state) => state.paletteOpen);
   const repositoryId: number | null = useWorkspace((state) => state.activeRepositoryId);
   const repositories = useRepositories();
   const name: string | undefined = repositories.data?.find((entry) => entry.id === repositoryId)?.name;
   const dialog = useRef<HTMLDialogElement>(null);
+  const activeTab = useRef<HTMLButtonElement>(null);
   /** Where the current click started: only a click that starts and ends on the backdrop closes. */
   const pressedBackdrop = useRef<boolean>(false);
   const open: boolean = sheet !== null;
 
   // Open and close the native dialog only when the sheet appears or goes away:
   // switching pages must not re-run the modal and backdrop enter animations.
-  useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const element: HTMLDialogElement | null = dialog.current;
-    if (element === null || !open) return;
-    if (typeof element.showModal === "function" && !element.open) element.showModal();
-    else element.setAttribute("open", "");
-    element.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
-    return () => {
-      if (typeof element.close === "function" && element.open) element.close();
-      previousFocus?.focus();
-    };
-  }, [open]);
+  useModalDialog(dialog, activeTab, open);
 
   const page: PageEntry | undefined = [...OF_REPOSITORY, ...OF_APP].find((entry) => entry.id === sheet);
   if (page === undefined) return null;
+
+  const onNavKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (!(event.target instanceof HTMLButtonElement)) return;
+    const buttons: HTMLButtonElement[] = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+    const index: number = buttons.indexOf(event.target);
+    if (index < 0) return;
+    let next: number | null = null;
+    if (event.key === "ArrowDown") next = (index + 1) % buttons.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + buttons.length) % buttons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    buttons[next]?.focus();
+  };
 
   const tabs = (label: string, pages: readonly PageEntry[]) => (
     <div role="group" aria-label={label} className="space-y-0.5">
@@ -73,6 +80,7 @@ export function Sheet() {
       {pages.map(({ id, label }) => (
         <button
           key={id}
+          ref={id === sheet ? activeTab : undefined}
           type="button"
           aria-current={id === sheet ? "page" : undefined}
           onClick={() => setSheet(id)}
@@ -105,17 +113,17 @@ export function Sheet() {
       className="m-auto h-[min(820px,calc(100vh-40px))] w-[min(1120px,calc(100vw-40px))] overflow-hidden rounded-2xl border border-border bg-canvas p-0 text-base text-fg shadow-popover backdrop:bg-transparent"
     >
       <div className="relative flex h-full">
-        <nav aria-label="Pages" className="w-46 shrink-0 space-y-5 overflow-y-auto bg-surface px-2.5 py-5">
+        <nav aria-label="Pages" onKeyDown={onNavKeyDown} className="w-36 shrink-0 space-y-5 overflow-y-auto bg-surface px-2.5 py-5 max-[760px]:w-32 max-[760px]:px-2">
           {repositoryId !== null && tabs(name ?? "This repository", OF_REPOSITORY)}
           {tabs("RustGit", OF_APP)}
         </nav>
         {/* What was typed for one repository does not belong to the next one. */}
-        <div key={`${sheet} ${repositoryId}`} {...KEYBOARD_HOME} role="group" aria-label={page.label} tabIndex={-1} className="flex min-w-0 flex-1 flex-col outline-none">
+        <div key={`${sheet} ${repositoryId}`} {...KEYBOARD_HOME} role="group" aria-label={page.label} tabIndex={-1} className="rg-fade-anim flex min-w-0 flex-1 flex-col outline-none">
           <Suspense fallback={<p className="rg-late px-8 pt-7 text-fg-muted">Loading…</p>}>{page.view()}</Suspense>
         </div>
         <CloseKey title="Back to the history" onClick={() => setSheet(null)} className="absolute top-4 right-4 z-30" />
       </div>
-      <NoticeRegion />
+      {!paletteOpen && <NoticeRegion />}
     </dialog>
   );
 }

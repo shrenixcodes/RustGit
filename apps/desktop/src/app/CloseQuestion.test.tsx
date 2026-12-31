@@ -92,4 +92,32 @@ describe("closing the window", () => {
     expect(question()).toBeNull();
     expect(closeWindow).not.toHaveBeenCalled();
   });
+
+  it("still stays open after a failure even when ActivityPanel resets unseenFailures", () => {
+    start(1, "Push main");
+    wait(WORTH_ASKING_MS);
+    close();
+    finish(1, "rejected");
+    act(() => useActivity.getState().markSeen());
+    wait(QUIET_MS * 5);
+    expect(question()).toBeNull();
+    expect(closeWindow).not.toHaveBeenCalled();
+  });
+
+  it("stays open when an operation stops for user input, and closes cleanly when cancelled", () => {
+    start(1, "Pull main");
+    wait(WORTH_ASKING_MS);
+    close();
+    act(() => useActivity.getState().finished(1, null, Date.now(), "Conflicts in src/a.ts"));
+    wait(QUIET_MS * 5);
+    expect(question()).toBeNull();
+    expect(closeWindow).not.toHaveBeenCalled();
+
+    start(2, "Fetch");
+    wait(WORTH_ASKING_MS);
+    close();
+    act(() => useActivity.getState().finished(2, { kind: "operation_cancelled", message: "cancelled" }));
+    wait(QUIET_MS);
+    expect(closeWindow).toHaveBeenCalledTimes(1);
+  });
 });

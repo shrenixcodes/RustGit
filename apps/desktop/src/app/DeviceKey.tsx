@@ -39,7 +39,7 @@ export function DeviceKey({ icon: Icon, label, sub, tone = "light", lit = false,
     return (
       <button {...common} className={`rg-key ${TONES[tone]} flex h-8.5 min-w-11 items-center justify-center gap-1.5 rounded-lg px-2.5 text-base font-semibold`}>
         <Icon aria-hidden strokeWidth={1.9} className="size-4 shrink-0" />
-        <span className="max-[900px]:hidden">{label}</span>
+        <span className="max-[760px]:hidden">{label}</span>
         {light}
       </button>
     );

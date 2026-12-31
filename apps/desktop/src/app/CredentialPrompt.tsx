@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Button, IconButton } from "../components/Button";
 import { Dialog, DialogForm } from "../components/Dialog";
 import { Input } from "../components/Input";
+import { ignoreRejection, listenTauriEvent } from "../services/events";
 import { ipc } from "../services/ipc";
 import type { CredentialExpired, CredentialRequest } from "../services/types";
 
@@ -41,19 +41,13 @@ export function CredentialPrompt() {
   const [queue, setQueue] = useState<CredentialRequest[]>([]);
 
   useEffect(() => {
-    let disposed = false;
-    const stops: UnlistenFn[] = [];
-    const follow = (listening: Promise<UnlistenFn>): void =>
-      void listening
-        .then((stop) => {
-          if (disposed) stop();
-          else stops.push(stop);
-        })
-        .catch(() => {});
-    follow(listen<CredentialRequest>("credential-requested", (event) => setQueue((current) => [...current, event.payload])));
-    follow(listen<CredentialExpired>("credential-expired", (event) => setQueue((current) => current.filter((item) => item.requestId !== event.payload.requestId))));
+    const stops = [
+      listenTauriEvent<CredentialRequest>("credential-requested", (event) => setQueue((current) => [...current, event.payload])),
+      listenTauriEvent<CredentialExpired>("credential-expired", (event) =>
+        setQueue((current) => current.filter((item) => item.requestId !== event.payload.requestId)),
+      ),
+    ];
     return () => {
-      disposed = true;
       for (const stop of stops) stop();
     };
   }, []);
@@ -61,8 +55,9 @@ export function CredentialPrompt() {
   const current: CredentialRequest | undefined = queue[0];
   if (current === undefined) return null;
   const answer = (value: string | null): void => {
-    void ipc.respondCredential(current.requestId, value).catch(() => {});
-    setQueue((rest) => rest.slice(1));
+    const { requestId } = current;
+    void ipc.respondCredential(requestId, value).catch(ignoreRejection);
+    setQueue((rest) => rest.filter((item) => item.requestId !== requestId));
   };
   const question: Question = understandPrompt(current.prompt);
   return question.about === "server" ? (

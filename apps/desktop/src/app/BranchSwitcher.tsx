@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { Button } from "../components/Button";
 import { Picker, type PickerOption } from "../components/Picker";
-import { Popover } from "../components/Popover";
 import { branchItems, describeUpstream } from "../features/branches/branchItems";
 import { branchNameFrom, remoteBranches } from "../features/branches/names";
 import { formatRelative } from "../features/history/time";
@@ -12,6 +11,7 @@ import type { BranchStatus, RefEntry, Remote } from "../services/types";
 import { askGit } from "../stores/gitAction";
 import { useUi } from "../stores/ui";
 import { formatShortcut } from "./shortcuts";
+import { SwitcherPopover } from "./SwitcherPopover";
 
 /** What the display calls the place where the next commit goes. */
 export function branchTitle({ head, oid }: BranchStatus): string {
@@ -47,17 +47,9 @@ export function BranchSwitcher({ repositoryId, branch, letters = "large", lines 
         {/* A display breaks a line where it ends. */}
         <span className={letters === "large" ? "rg-pixel-large truncate" : lines === 1 ? "rg-pixel truncate" : "rg-pixel line-clamp-2 break-all"}>{name}</span>
       </button>
-      {open && (
-        <Popover anchor={trigger} onClose={() => setSwitcher(null)} scrolls={false} className="w-[min(440px,calc(100vw-16px))]">
-          <BranchPicker
-            repositoryId={repositoryId}
-            onClose={() => {
-              setSwitcher(null);
-              trigger.current?.focus();
-            }}
-          />
-        </Popover>
-      )}
+      <SwitcherPopover open={open} anchor={trigger} onDismiss={() => setSwitcher(null)}>
+        {(onClose) => <BranchPicker repositoryId={repositoryId} onClose={onClose} />}
+      </SwitcherPopover>
     </>
   );
 }

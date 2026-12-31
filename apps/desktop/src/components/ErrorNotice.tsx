@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { IpcError } from "../services/ipc";
 import type { ErrorKind } from "../services/types";
 import { Button } from "./Button";
+import { useTimedFlag } from "./useTimedFlag";
 
 const HINTS: Partial<Record<ErrorKind, string>> = {
   git_not_found: "RustGit needs Git. Install it from git-scm.com, then start RustGit again.",
@@ -27,13 +28,10 @@ interface ErrorNoticeProps {
 }
 
 export function ErrorNotice({ title, error, hint = HINTS[error.kind] ?? null, actions }: ErrorNoticeProps) {
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copied, markCopied] = useTimedFlag();
 
-  const copyError = () => {
-    void navigator.clipboard?.writeText(error.message).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  const copyError = (): void => {
+    void navigator.clipboard?.writeText(error.message).then(markCopied, () => {});
   };
 
   return (

@@ -107,8 +107,12 @@ the last part of `styles/index.css` lists what is needed for that.
 - **Geist Mono** for code, ids and the small print of the display, without
   ligatures: a diff shows the characters that are in the file.
 - **Geist Pixel** for the letters of the display, and only there. It is drawn
-  dot by dot, so `styles/pixels.ts` picks sizes at which every dot is a whole
-  number of pixels on this screen.
+  dot by dot, so `styles/pixels.ts` picks sizes (`--rg-pixel`,
+  `--rg-pixel-large`) at which every dot is a whole number of pixels on this
+  screen, and `.rg-pixel` / `.rg-pixel-large` grow their line height
+  (`max(28px, calc(var(--rg-pixel) * 1.07))` and
+  `max(56px, calc(var(--rg-pixel-large) * 1.07))`) so scaled displays such as
+  0.9×, 1.35× or 1.75× never clip vertically.
 
 One headline per page: the summary of the open commit, or the message you are
 writing. Longer ones are set smaller. Figures that change or stand in columns
@@ -142,9 +146,20 @@ itself is the sign that Git is still working.
   `styles/motion.test.ts` refuses others.
 - The layout is final in the first frame; the picture catches up. Keys and
   clicks are never held back. Closing is immediate.
-- Rows that slide stand on whole pixels in every frame (`wholePixelEasing`):
-  their text stays sharp, and without a graphics card they take half as long
-  to draw.
+- Rows that slide and the `SegmentedControl` thumb stand on whole pixels in
+  every frame (`wholePixelEasing` with `translate3d`): their text stays sharp,
+  and without a graphics card they take half as long to draw. When layout
+  cannot be measured (such as jsdom) or motion is reduced, the active segment
+  falls back to a static `.rg-key`.
+- Floating surfaces pair translate with a subtle micro-scale (`rg-rise` for
+  dialogs, `rg-drop` for palette and popovers, `scale(0.985) → 1`), with
+  `@starting-style` and `allow-discrete` scoped to open states so closing stays
+  immediate.
+- Small feedback layers stay opacity/transform-only: checkbox and radio marks
+  pop in (`rg-check-pop`), copy checks use `.rg-check-anim`, highlight and
+  row-flash overlays fade with `.rg-reveal-layer`, simple fades use
+  `.rg-fade-anim`, interactive tiles press with `.rg-tile-press`, and the open
+  commit connector grows with `.rg-line-grow` (`scaleX(0 → 1)` from the left).
 - Text that says "loading" appears after 200 ms, so quick answers do not
   flicker.
 - The setting *Reduced*, or the wish of the system, turns movement off. Signs

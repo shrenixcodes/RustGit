@@ -14,6 +14,8 @@ export interface VirtualWindow {
    * much of the top something else stands in front of.
    */
   ensureVisible: (index: number, last?: number, covered?: number) => void;
+  /** Sets the container scroll offset and immediately syncs the rendered window. */
+  scrollTo: (top: number) => void;
 }
 
 /** A row that is the same one as long as its key is. */
@@ -129,13 +131,27 @@ export function useVirtualRows(container: RefObject<HTMLElement | null>, rows: r
   useLayoutEffect(() => {
     const before = drawn.current;
     drawn.current = { rows, offsets };
-    if (container.current === null || before.offsets === offsets) return;
+    const target: HTMLElement | null = container.current;
+    if (target === null || before.offsets === offsets) return;
     // Not the element's own scrollTop: a list that became shorter has been cut off already.
     const place: number = keepPlace(before, drawn.current, scrollTopRef.current, latestRef.current.viewportHeight);
-    if (place === scrollTopRef.current) return;
-    container.current.scrollTop = place;
-    syncScrollRange(container.current.scrollTop);
+    if (place !== scrollTopRef.current) {
+      target.scrollTop = place;
+    }
+    // Always sync to target.scrollTop: when rows shrink at the bottom and the
+    // browser clamps scrollTop, keepPlace may still match the previous ref.
+    syncScrollRange(target.scrollTop);
   }, [container, rows, offsets, syncScrollRange]);
+
+  const scrollTo = useCallback(
+    (top: number): void => {
+      const target: HTMLElement | null = container.current;
+      if (target === null) return;
+      target.scrollTop = Math.max(0, top);
+      syncScrollRange(target.scrollTop);
+    },
+    [container, syncScrollRange],
+  );
 
   const ensureVisible = useCallback(
     (index: number, last: number = index, covered: number = 0): void => {
@@ -148,16 +164,13 @@ export function useVirtualRows(container: RefObject<HTMLElement | null>, rows: r
       const bottom: number = tops[Math.min(last + 1, tops.length - 1)] as number;
       const height: number = target.clientHeight > 0 ? target.clientHeight : FALLBACK_VIEWPORT;
       if (top < target.scrollTop) {
-        target.scrollTop = top;
-        syncScrollRange(top);
+        scrollTo(top);
       } else if (bottom > target.scrollTop + height) {
-        const nextTop: number = Math.min(top, bottom - height);
-        target.scrollTop = nextTop;
-        syncScrollRange(nextTop);
+        scrollTo(Math.min(top, bottom - height));
       }
     },
-    [container, syncScrollRange],
+    [container, scrollTo],
   );
 
-  return { start, end, ensureVisible };
+  return { start, end, ensureVisible, scrollTo };
 }

@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, type ButtonHTMLAttributes, type MouseEvent } from "react";
+import { forwardRef, useImperativeHandle, useRef, useState, type ButtonHTMLAttributes, type MouseEvent } from "react";
 import { formatShortcut } from "../app/shortcuts";
 
 /**
@@ -40,9 +40,14 @@ type NativeProps = ButtonHTMLAttributes<HTMLButtonElement>;
  * so (`aria-disabled`) and ignores clicks. A disabled element would drop the
  * focus onto the page, and every key after that would go nowhere.
  */
-export function useAvailability(disabled: boolean | undefined, onClick: NativeProps["onClick"]) {
+export function useAvailability(disabled: boolean | undefined, onClick: NativeProps["onClick"], onBlur?: NativeProps["onBlur"]) {
   const element = useRef<HTMLButtonElement>(null);
-  const held: boolean = disabled === true && element.current !== null && document.activeElement === element.current;
+  const released = useRef<boolean>(false);
+  const [, setTick] = useState<number>(0);
+  if (disabled !== true) {
+    released.current = false;
+  }
+  const held: boolean = !released.current && disabled === true && element.current !== null && document.activeElement === element.current;
   const props: NativeProps = held
     ? {
         "aria-disabled": true,
@@ -50,8 +55,14 @@ export function useAvailability(disabled: boolean | undefined, onClick: NativePr
           event.preventDefault();
           event.stopPropagation();
         },
+        onBlur: (event) => {
+          // Drop aria-disabled once focus leaves so native disabled takes over immediately.
+          released.current = true;
+          setTick((tick) => tick + 1);
+          onBlur?.(event);
+        },
       }
-    : { disabled, onClick };
+    : { disabled, onClick, onBlur };
   return { element, props };
 }
 
@@ -60,10 +71,10 @@ interface ButtonProps extends NativeProps {
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = "secondary", className = "", type = "button", disabled, onClick, ...props },
+  { variant = "secondary", className = "", type = "button", disabled, onClick, onBlur, ...props },
   ref,
 ) {
-  const availability = useAvailability(disabled, onClick);
+  const availability = useAvailability(disabled, onClick, onBlur);
   useImperativeHandle(ref, () => availability.element.current as HTMLButtonElement);
   return (
     <button
@@ -86,10 +97,10 @@ interface IconButtonProps extends Omit<NativeProps, "aria-label" | "title"> {
 
 /** Icon-only button. Always has an accessible name and a tooltip. */
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, shortcut, pressed, className = "", type = "button", disabled, onClick, ...props },
+  { label, shortcut, pressed, className = "", type = "button", disabled, onClick, onBlur, ...props },
   ref,
 ) {
-  const availability = useAvailability(disabled, onClick);
+  const availability = useAvailability(disabled, onClick, onBlur);
   useImperativeHandle(ref, () => availability.element.current as HTMLButtonElement);
   const tone: string = disabled === true ? "text-fg-muted opacity-60 delay-150" : "text-fg-secondary hover:bg-fill hover:text-fg aria-pressed:bg-fill aria-pressed:text-fg";
   return (
@@ -99,7 +110,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       aria-label={label}
       aria-pressed={pressed}
       title={shortcut === undefined ? label : `${label} (${formatShortcut(shortcut)})`}
-      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors ${tone} ${className}`}
+      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-[color,opacity] ${tone} ${className}`}
       {...props}
       {...availability.props}
     />

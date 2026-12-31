@@ -177,6 +177,9 @@
     background: var(--rg-tick-contrast);
     clip-path: var(--rg-mark);
   }
+  input:is([type="checkbox"], [type="radio"]):checked::before {
+    animation: rg-check-pop var(--rg-duration-fast) var(--rg-ease-out) both;
+  }
 
   input,
   textarea,
@@ -232,6 +235,9 @@
     :root:not([data-motion="full"]) .rg-late {
       animation: rg-late 1ms linear 200ms both !important;
     }
+    :root:not([data-motion="full"]) .rg-tile-press:active {
+      transform: none;
+    }
   }
   :root[data-motion="reduce"] *,
   :root[data-motion="reduce"] *::before,
@@ -255,13 +261,16 @@
   :root[data-motion="reduce"] .rg-late {
     animation: rg-late 1ms linear 200ms both !important;
   }
+  :root[data-motion="reduce"] .rg-tile-press:active {
+    transform: none;
+  }
 
   /* The focus ring is there in the frame in which the focus is. */
   :focus-visible {
     transition-duration: 0s !important;
   }
 
-  /* Keyframes. Text is moved by whole pixels and never scaled: it would be blurred on the way. */
+  /* Keyframes. Sliding rows move by whole pixels without scaling; floating surfaces pair translate with a subtle micro-scale. */
   @keyframes rg-fade {
     from {
       opacity: 0;
@@ -273,21 +282,49 @@
   @keyframes rg-rise {
     from {
       opacity: 0;
-      transform: translate3d(0, 8px, 0);
+      transform: translate3d(0, 6px, 0) scale(0.985);
     }
     to {
       opacity: 1;
-      transform: translate3d(0, 0, 0);
+      transform: translate3d(0, 0, 0) scale(1);
     }
   }
   @keyframes rg-drop {
     from {
       opacity: 0;
-      transform: translate3d(0, -6px, 0);
+      transform: translate3d(0, -4px, 0) scale(0.985);
     }
     to {
       opacity: 1;
-      transform: translate3d(0, 0, 0);
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  @keyframes rg-check-in {
+    from {
+      opacity: 0;
+      transform: scale(0.8);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes rg-check-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.75);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes rg-line-grow {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
     }
   }
   @keyframes rg-slide {
@@ -357,12 +394,41 @@
     opacity: 1;
   }
 
-  /* Animated surfaces */
+  /* Animated surfaces. allow-discrete is scoped to open states so closing stays immediate. */
   dialog[open] {
     animation: rg-rise var(--rg-duration-base) var(--rg-ease-out) both;
+    transition:
+      opacity var(--rg-duration-fast) var(--rg-ease-out),
+      transform var(--rg-duration-fast) var(--rg-ease-out),
+      display var(--rg-duration-fast) allow-discrete,
+      overlay var(--rg-duration-fast) allow-discrete;
   }
   dialog[open]::backdrop {
     animation: rg-fade var(--rg-duration-base) var(--rg-ease-out) both;
+    transition:
+      opacity var(--rg-duration-fast) var(--rg-ease-out),
+      display var(--rg-duration-fast) allow-discrete,
+      overlay var(--rg-duration-fast) allow-discrete;
+  }
+  [popover]:popover-open {
+    transition:
+      opacity var(--rg-duration-fast) var(--rg-ease-out),
+      transform var(--rg-duration-fast) var(--rg-ease-out),
+      display var(--rg-duration-fast) allow-discrete,
+      overlay var(--rg-duration-fast) allow-discrete;
+  }
+  @starting-style {
+    dialog[open] {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0) scale(0.985);
+    }
+    dialog[open]::backdrop {
+      opacity: 0;
+    }
+    [popover]:popover-open {
+      opacity: 0;
+      transform: translate3d(0, -4px, 0) scale(0.985);
+    }
   }
   .rg-palette-anim {
     animation: rg-drop var(--rg-duration-fast) var(--rg-ease-out) both !important;
@@ -375,6 +441,25 @@
   }
   .rg-page-anim {
     animation: rg-slide var(--rg-duration-base) var(--rg-ease-out) both;
+  }
+  .rg-fade-anim {
+    animation: rg-fade var(--rg-duration-fast) var(--rg-ease-out) both;
+  }
+  .rg-check-anim {
+    animation: rg-check-in var(--rg-duration-fast) var(--rg-ease-out) both;
+  }
+  .rg-line-grow {
+    transform-origin: left;
+    animation: rg-line-grow var(--rg-duration-fast) var(--rg-ease-out) both;
+  }
+  .rg-reveal-layer {
+    transition: opacity var(--rg-duration-fast) var(--rg-ease-out);
+  }
+  .rg-tile-press {
+    transition: transform var(--rg-duration-fast) var(--rg-ease-out);
+  }
+  .rg-tile-press:active:not(:disabled, [aria-disabled="true"]) {
+    transform: scale(0.96);
   }
 }
 
@@ -482,6 +567,7 @@
     --rg-face-hover: var(--rg-danger);
     --rg-edge: var(--rg-danger-edge);
     --rg-rim: var(--rg-danger-edge);
+    --rg-key-sub: var(--rg-danger-sub);
     color: var(--rg-danger-contrast);
   }
   /* The four large ones beside the display. */
@@ -529,17 +615,18 @@
     background: var(--rg-screen-push);
     color: var(--rg-screen);
   }
-  /* Letters of the display. Each dot is one pixel of the screen, or two. */
+  /* Letters of the display. Each dot is one pixel of the screen, or two.
+   * Scale line-height with --rg-pixel so 0.9x, 1.35x and 1.75x (up to 30.08px / 58.48px) never clip vertically. */
   .rg-pixel {
     font-family: var(--font-pixel);
     font-size: var(--rg-pixel);
-    line-height: 28px;
+    line-height: max(28px, calc(var(--rg-pixel) * 1.07));
     letter-spacing: 0;
   }
   .rg-pixel-large {
     font-family: var(--font-pixel);
     font-size: var(--rg-pixel-large);
-    line-height: 56px;
+    line-height: max(56px, calc(var(--rg-pixel-large) * 1.07));
     letter-spacing: 0;
   }
   /* The small print of the display. */
@@ -874,6 +961,9 @@
   button[aria-expanded="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  [data-segment-thumb] {
+    display: none;
   }
   /* In a tree the row says where the keyboard is. Inside the edge, where nothing cuts it off. */
   :focus-visible:not([role="tree"]) {

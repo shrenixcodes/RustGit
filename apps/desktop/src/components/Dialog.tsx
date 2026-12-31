@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useId, useRef, type FormEvent, type ReactNode, type RefObject } from "react";
 import { Button } from "./Button";
+import { useModalDialog } from "./useModalDialog";
 
 interface DialogProps {
   title: string;
@@ -20,19 +21,7 @@ export function Dialog({ title, initialFocus, busy, wide = false, onCancel, chil
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId: string = useId();
 
-  useEffect(() => {
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const element: HTMLDialogElement | null = dialog.current;
-    if (element === null) return;
-    if (typeof element.showModal === "function" && !element.open) element.showModal();
-    else element.setAttribute("open", "");
-    initialFocus.current?.focus();
-    return () => {
-      if (typeof element.close === "function" && element.open) element.close();
-      previousFocus?.focus();
-    };
-    // Only when it opens: the element with the first focus does not change.
-  }, []);
+  useModalDialog(dialog, initialFocus);
 
   return (
     <dialog
@@ -49,7 +38,7 @@ export function Dialog({ title, initialFocus, busy, wide = false, onCancel, chil
         event.stopPropagation();
       }}
       onClick={(event) => event.stopPropagation()}
-      className={`m-auto ${wide ? "w-[600px]" : "w-[460px]"} max-w-[calc(100vw-32px)] rounded-2xl border border-border bg-elevated p-6 text-base text-fg shadow-popover backdrop:bg-overlay`}
+      className={`m-auto ${wide ? "w-[600px]" : "w-[460px]"} max-h-[calc(100vh-32px)] max-w-[calc(100vw-32px)] overflow-y-auto rounded-2xl border border-border bg-elevated p-6 text-base text-fg shadow-popover backdrop:bg-overlay`}
     >
       <h2 id={titleId} className="rg-title break-words">
         {title}

@@ -49,6 +49,7 @@
   --rg-danger: #ffa699;
   --rg-danger-edge: #9a4238;
   --rg-danger-contrast: #330b04;
+  --rg-danger-sub: #6c2920;
   --rg-info: #93c2ff;
 
   --rg-hover: rgb(235 245 240 / 0.05);
@@ -212,6 +213,7 @@
   --rg-danger: #a0271d;
   --rg-danger-edge: #6d1710;
   --rg-danger-contrast: #ffffff;
+  --rg-danger-sub: #f2d5d2;
   --rg-info: #1a4eb4;
 
   --rg-hover: rgb(26 28 27 / 0.05);

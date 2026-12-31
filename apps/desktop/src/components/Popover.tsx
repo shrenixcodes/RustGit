@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 
 export interface Point {
   x: number;
@@ -34,7 +34,7 @@ interface PopoverProps {
 export function Popover({ anchor, align = "start", onClose, scrolls = true, className = "", children }: PopoverProps) {
   const panel = useRef<HTMLDivElement>(null);
   const latest = useRef({ anchor, onClose });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { anchor, onClose };
   });
 
@@ -50,8 +50,9 @@ export function Popover({ anchor, align = "start", onClose, scrolls = true, clas
       const below: number = window.innerHeight - from.bottom - GAP - EDGE;
       const above: number = from.top - GAP - EDGE;
       const up: boolean = height > below && above > below;
+      const available: number = Math.max(0, up ? above : below);
       const left: number = align === "end" ? from.right - width : from.left;
-      element.style.maxHeight = `${Math.max(120, up ? above : below)}px`;
+      element.style.maxHeight = `${available}px`;
       element.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
       element.style.top = up ? "auto" : `${from.bottom + GAP}px`;
       element.style.bottom = up ? `${window.innerHeight - from.top + GAP}px` : "auto";

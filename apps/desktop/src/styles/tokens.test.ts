@@ -55,6 +55,7 @@ const ON_FILL: ReadonlyArray<readonly [text: string, fill: string]> = [
   // Keys, also under the pointer.
   ["accent-sub", "accent"],
   ["accent-sub", "accent-strong"],
+  ["danger-sub", "danger"],
   ...["key", "key-dark"].flatMap((key) => [key, `${key}-hover`].flatMap((face) => [[`${key}-text`, face] as const, [`${key}-sub`, face] as const])),
   // The display, also the parts of it that can be pressed.
   ...["screen", "screen-hover"].flatMap((screen) =>

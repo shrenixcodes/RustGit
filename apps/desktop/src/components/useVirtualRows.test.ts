@@ -103,4 +103,77 @@ describe("useVirtualRows", () => {
     });
     expect(renders).toBe(initialRenders);
   });
+
+  it("exposes scrollTo and clamps negative offsets to zero", () => {
+    let scrollToRef: (top: number) => void = () => {};
+    function ScrollToHarness() {
+      const container = useRef<HTMLDivElement>(null);
+      const { start, scrollTo } = useVirtualRows(container, useMemo(() => keysOf(200), []), useMemo(() => rowsOf(200, 20), []), 0);
+      scrollToRef = scrollTo;
+      return createElement("div", { ref: container, "data-testid": "box" }, String(start));
+    }
+    render(createElement(ScrollToHarness));
+    const box = screen.getByTestId("box");
+    act(() => scrollToRef(400));
+    expect([box.scrollTop, box.textContent]).toEqual([400, "20"]);
+    act(() => scrollToRef(-50));
+    expect([box.scrollTop, box.textContent]).toEqual([0, "0"]);
+  });
+
+  it("syncs the window when shrinking at the bottom clamps scrollTop", () => {
+    let maxScroll = 1_200;
+    let storedTop = 0;
+
+    function ShrinkHarness({ count }: { count: number }) {
+      const container = useRef<HTMLDivElement>(null);
+      const rows = useMemo(() => keysOf(count), [count]);
+      const offsets = useMemo(() => rowsOf(count, 100), [count]);
+      const { start } = useVirtualRows(container, rows, offsets, 0);
+      return createElement("div", { ref: container, "data-testid": "shrink-box" }, String(start));
+    }
+
+    const { rerender } = render(createElement(ShrinkHarness, { count: 20 }));
+    const box = screen.getByTestId("shrink-box");
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      get: () => storedTop,
+      set: (value: number) => {
+        storedTop = Math.max(0, Math.min(value, maxScroll));
+      },
+    });
+    act(() => {
+      box.scrollTop = 1_200;
+      fireEvent.scroll(box);
+    });
+    expect(box.textContent).toBe("12");
+
+    // Simulate the browser clamping scrollTop when rows vanish below.
+    maxScroll = 400;
+    storedTop = 400;
+    rerender(createElement(ShrinkHarness, { count: 13 }));
+    expect(box.textContent).toBe("4");
+  });
+
+  it("clamps ensureVisible sync to the element's actual scrollTop", () => {
+    let ensureRef: (index: number) => void = () => {};
+    let storedTop = 0;
+    const maxScroll = 300;
+    function EnsureHarness() {
+      const container = useRef<HTMLDivElement>(null);
+      const { start, ensureVisible } = useVirtualRows(container, useMemo(() => keysOf(50), []), useMemo(() => rowsOf(50, 100), []), 0);
+      ensureRef = ensureVisible;
+      return createElement("div", { ref: container, "data-testid": "ensure-box" }, String(start));
+    }
+    render(createElement(EnsureHarness));
+    const box = screen.getByTestId("ensure-box");
+    Object.defineProperty(box, "scrollTop", {
+      configurable: true,
+      get: () => storedTop,
+      set: (value: number) => {
+        storedTop = Math.max(0, Math.min(value, maxScroll));
+      },
+    });
+    act(() => ensureRef(20));
+    expect([storedTop, box.textContent]).toEqual([300, "3"]);
+  });
 });

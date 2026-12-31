@@ -161,6 +161,8 @@ pub fn file_diff(git: &GitExecutor, root: &Path, request: &DiffRequest<'_>) -> G
     };
     let capped = if untracked {
         // Compare against an empty file so every line is an addition.
+        // Git for Windows translates `/dev/null` internally even though the
+        // path does not exist on the Win32 filesystem.
         // `--no-index` exits with 1 when the files differ.
         git.run_capped(
             root,
@@ -241,7 +243,7 @@ pub(crate) fn file_section<'a>(raw: &'a [u8], path: &str) -> &'a [u8] {
         return raw;
     }
     let plain: String = format!(" b/{path}");
-    let quoted: String = format!(" \"b/{path}\"");
+    let quoted: Vec<u8> = c_quote_header_path(b"b/", path);
     for (position, &start) in starts.iter().enumerate() {
         let end: usize = starts.get(position + 1).copied().unwrap_or(raw.len());
         let section: &[u8] = &raw[start..end];
@@ -250,11 +252,81 @@ pub(crate) fn file_section<'a>(raw: &'a [u8], path: &str) -> &'a [u8] {
             .next()
             .unwrap_or_default();
         let header: &[u8] = header.strip_suffix(b"\r").unwrap_or(header);
-        if header.ends_with(plain.as_bytes()) || header.ends_with(quoted.as_bytes()) {
+        if header.ends_with(plain.as_bytes()) || header.ends_with(&quoted) {
             return section;
         }
     }
     &raw[starts[0]..starts[1]]
+}
+
+/// Formats a Git C-quoted header suffix (` "b/..."`) preserving raw UTF-8 bytes.
+/// Even with `core.quotepath=false`, Git still C-quotes quotes, backslashes and
+/// control characters in `diff --git` headers.
+fn c_quote_header_path(prefix: &[u8], path: &str) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::with_capacity(prefix.len() + path.len() + 3);
+    out.extend_from_slice(b" \"");
+    out.extend_from_slice(prefix);
+    for &byte in path.as_bytes() {
+        match byte {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\x07' => out.extend_from_slice(b"\\a"),
+            b'\x08' => out.extend_from_slice(b"\\b"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\x0b' => out.extend_from_slice(b"\\v"),
+            b'\x0c' => out.extend_from_slice(b"\\f"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b if b < 0x20 || b == 0x7f => {
+                out.extend_from_slice(format!("\\{b:03o}").as_bytes());
+            }
+            b => out.push(b),
+        }
+    }
+    out.push(b'"');
+    out
+}
+
+/// Decodes a Git C-quoted path (when enclosed in `"..."`), or returns `raw` as-is.
+fn unquote_git_path(raw: &str) -> String {
+    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return raw.to_owned();
+    };
+    let bytes: &[u8] = inner.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'\\' => out.push(b'\\'),
+                b'"' => out.push(b'"'),
+                b'a' => out.push(0x07),
+                b'b' => out.push(0x08),
+                b't' => out.push(b'\t'),
+                b'n' => out.push(b'\n'),
+                b'v' => out.push(0x0b),
+                b'f' => out.push(0x0c),
+                b'r' => out.push(b'\r'),
+                d0 @ b'0'..=b'3'
+                    if i + 3 < bytes.len()
+                        && matches!(bytes[i + 2], b'0'..=b'7')
+                        && matches!(bytes[i + 3], b'0'..=b'7') =>
+                {
+                    let value: u8 =
+                        ((d0 - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
+                    out.push(value);
+                    i += 4;
+                    continue;
+                }
+                other => out.push(other),
+            }
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parses the output of `git diff` for a single file.
@@ -291,7 +363,7 @@ pub(crate) fn parse_file_diff_capped(
             diff.status = DiffFileStatus::Deleted;
         } else if let Some(from) = line.strip_prefix("rename from ") {
             diff.status = DiffFileStatus::Renamed;
-            diff.original_path = Some(from.to_owned());
+            diff.original_path = Some(unquote_git_path(from));
         } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
             diff.binary = true;
         }
@@ -323,6 +395,8 @@ pub(crate) fn parse_file_diff_capped(
             Some((b' ', content)) => (DiffLineKind::Context, content),
             Some((b'+', content)) => (DiffLineKind::Add, content),
             Some((b'-', content)) => (DiffLineKind::Delete, content),
+            // Git emits `\ No newline at end of file` right after a line that lacked
+            // a trailing LF; attach the flag to that preceding line instead of adding one.
             Some((b'\\', _)) => {
                 if let Some(previous) = hunk.lines.last_mut() {
                     previous.no_newline_at_end = true;
@@ -428,7 +502,7 @@ pub fn change_totals(git: &GitExecutor, root: &Path, side: DiffSide) -> GitResul
     parse_numstat(&output.stdout)
 }
 
-pub fn parse_numstat(raw: &[u8]) -> GitResult<ChangeTotals> {
+pub(crate) fn parse_numstat(raw: &[u8]) -> GitResult<ChangeTotals> {
     let mut totals: ChangeTotals = ChangeTotals::default();
     let mut records = raw
         .split(|byte: &u8| *byte == 0)
@@ -479,6 +553,14 @@ mod section_tests {
     fn leaves_a_single_file_diff_alone() {
         let raw: &[u8] = b"diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n";
         assert_eq!(file_section(raw, "x"), raw);
+    }
+
+    #[test]
+    fn matches_c_quoted_paths_with_escapes_and_utf8() {
+        let raw: &[u8] = "diff --git \"a/old.txt\" \"b/é\\\"a\\tb.txt\"\n@@ -1 +1 @@\n-a\n+b\ndiff --git \"a/é\\\"a\\tb.txt\" \"b/other.txt\"\n@@ -1 +1 @@\n+new\n".as_bytes();
+        let section: &[u8] = file_section(raw, "é\"a\tb.txt");
+        assert!(section.starts_with(b"diff --git \"a/old.txt\""));
+        assert!(!section.windows(4).any(|window: &[u8]| window == b"+new"));
     }
 }
 
@@ -580,6 +662,13 @@ mod tests {
         .expect("parse");
         assert_eq!(renamed.status, DiffFileStatus::Renamed);
         assert_eq!(renamed.original_path.as_deref(), Some("o"));
+
+        let quoted_rename = parse_file_diff(
+            b"diff --git \"a/\\303\\251\\\"x\" b/new\nsimilarity index 100%\nrename from \"\\303\\251\\\"x\"\nrename to new\n",
+            DiffSide::Staged,
+        )
+        .expect("parse");
+        assert_eq!(quoted_rename.original_path.as_deref(), Some("é\"x"));
     }
 
     #[test]

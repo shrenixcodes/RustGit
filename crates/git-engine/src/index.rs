@@ -57,17 +57,51 @@ pub fn unstage_paths(git: &GitExecutor, root: &Path, paths: &[String]) -> GitRes
     Ok(())
 }
 
+/// One record from `git ls-files -z --unmerged`: `<mode> <oid> <stage>\t<path>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnmergedEntry {
+    pub(crate) oid: String,
+    pub(crate) stage: u8,
+    pub(crate) path: String,
+}
+
+/// Lists unmerged index entries using `-z` so special and non-ASCII paths are never C-quoted.
+pub(crate) fn unmerged_entries(
+    git: &GitExecutor,
+    root: &Path,
+    path: Option<&str>,
+) -> GitResult<Vec<UnmergedEntry>> {
+    let mut args: Vec<&str> = vec![LITERAL, "ls-files", "-z", "--unmerged"];
+    if let Some(path) = path {
+        args.extend(["--", path]);
+    }
+    let output: std::process::Output = git.run(root, args, None)?;
+    Ok(output
+        .stdout
+        .split(|byte: &u8| *byte == 0)
+        .filter(|record: &&[u8]| !record.is_empty())
+        .filter_map(|record: &[u8]| {
+            let record: String = String::from_utf8_lossy(record).into_owned();
+            let (meta, path) = record.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            let _mode: &str = fields.next()?;
+            let oid: String = fields.next()?.to_owned();
+            let stage: u8 = fields.next()?.parse().ok()?;
+            Some(UnmergedEntry {
+                oid,
+                stage,
+                path: path.to_owned(),
+            })
+        })
+        .collect())
+}
+
 /// Stages every change in the working tree, except files with an open
 /// conflict: staging one would mark it as resolved, markers included.
 pub fn stage_all(git: &GitExecutor, root: &Path) -> GitResult<()> {
-    // Each record is "<mode> <oid> <stage>\t<path>", up to three per path.
-    let conflicted: Vec<String> = listed(git, root, &["--unmerged"])?
+    let conflicted: HashSet<String> = unmerged_entries(git, root, None)?
         .into_iter()
-        .filter_map(|record: String| {
-            record
-                .split_once('\t')
-                .map(|(_, path): (&str, &str)| path.to_owned())
-        })
+        .map(|entry: UnmergedEntry| entry.path)
         .collect();
     if conflicted.is_empty() {
         git.run(root, ["add", "--all"], None)?;

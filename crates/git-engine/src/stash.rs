@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::diff::FileDiff;
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
-use crate::history::{tree_file_diff, validate_revision};
+use crate::history::{parse_name_status, tree_file_diff, validate_revision};
 use crate::index::ensure_nothing_in_the_way;
 use crate::integrate::{IntegrationOutcome, IntegrationResult};
 use crate::refs::classify_overwrite;
@@ -27,6 +27,8 @@ pub struct StashEntry {
 #[serde(rename_all = "camelCase")]
 pub struct StashFile {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_path: Option<String>,
     pub kind: ChangeKind,
     pub untracked: bool,
 }
@@ -231,34 +233,15 @@ pub fn stash_details(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<Sta
         ],
         None,
     )?;
-    let mut files: Vec<StashFile> = Vec::new();
-    let mut fields = tracked
-        .stdout
-        .split(|byte: &u8| *byte == 0)
-        .map(|field: &[u8]| String::from_utf8_lossy(field).into_owned());
-    while let Some(status) = fields.next() {
-        if status.is_empty() {
-            continue;
-        }
-        let kind: ChangeKind = match status.chars().next() {
-            Some('A') => ChangeKind::Added,
-            Some('D') => ChangeKind::Deleted,
-            Some('R') => {
-                // Skip the original path of a rename.
-                fields.next();
-                ChangeKind::Renamed
-            }
-            Some('T') => ChangeKind::TypeChanged,
-            _ => ChangeKind::Modified,
-        };
-        if let Some(path) = fields.next() {
-            files.push(StashFile {
-                path,
-                kind,
-                untracked: false,
-            });
-        }
-    }
+    let mut files: Vec<StashFile> = parse_name_status(&tracked.stdout)?
+        .into_iter()
+        .map(|file| StashFile {
+            path: file.path,
+            original_path: file.original_path,
+            kind: file.kind,
+            untracked: false,
+        })
+        .collect();
     if has_untracked_part(git, root, oid)? {
         let untracked: std::process::Output = git.run(
             root,
@@ -272,6 +255,7 @@ pub fn stash_details(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<Sta
                 .filter(|path: &&[u8]| !path.is_empty())
                 .map(|path: &[u8]| StashFile {
                     path: String::from_utf8_lossy(path).into_owned(),
+                    original_path: None,
                     kind: ChangeKind::Untracked,
                     untracked: true,
                 }),
@@ -310,7 +294,7 @@ pub fn stash_file_diff(
             Some(&format!("{oid}^1")),
             oid,
             path,
-            None,
+            file.original_path.as_deref(),
             context_lines,
         )
     }

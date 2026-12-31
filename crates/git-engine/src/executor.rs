@@ -226,11 +226,7 @@ impl GitExecutor {
         let mut truncated: bool = false;
         if let Some(mut pipe) = child.stdout.take() {
             let mut chunk: [u8; 8192] = [0; 8192];
-            loop {
-                let read: usize = pipe.read(&mut chunk).unwrap_or(0);
-                if read == 0 {
-                    break;
-                }
+            while let Some(read) = read_chunk(&mut pipe, &mut chunk) {
                 let remaining: usize = max_stdout_bytes.saturating_sub(stdout.len());
                 if read > remaining {
                     stdout.extend_from_slice(&chunk[..remaining]);
@@ -280,6 +276,9 @@ impl GitExecutor {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        if cancel.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
         let args: Vec<OsString> = collect_args(args);
         let started: Instant = Instant::now();
         let started_at: u64 = unix_millis();
@@ -396,6 +395,8 @@ impl GitExecutor {
             _ => None,
         };
         let output: Output = child.wait_with_output()?;
+        // Record before joining stdin so a write failure still appears in command history.
+        self.record(cwd, args, started_at, started.elapsed(), &output);
         if let Some(writer) = writer {
             // A child may exit without reading all input (e.g. on error);
             // its exit status is what matters, so a broken pipe is ignored.
@@ -406,7 +407,6 @@ impl GitExecutor {
                 _ => {}
             }
         }
-        self.record(cwd, args, started_at, started.elapsed(), &output);
         Ok(output)
     }
 
@@ -476,6 +476,18 @@ fn read_all_in_thread<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<V
     })
 }
 
+/// Reads one chunk, retrying on `Interrupted` (EINTR) so signals never look like EOF.
+fn read_chunk<R: Read>(pipe: &mut R, chunk: &mut [u8]) -> Option<usize> {
+    loop {
+        match pipe.read(chunk) {
+            Ok(0) => return None,
+            Ok(read) => return Some(read),
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
 /// Reads `pipe` to the end, sending each `\r`- or `\n`-terminated line, and
 /// returns everything read.
 fn stream_lines<R: Read>(pipe: Option<R>, sender: &Sender<String>) -> Vec<u8> {
@@ -485,11 +497,7 @@ fn stream_lines<R: Read>(pipe: Option<R>, sender: &Sender<String>) -> Vec<u8> {
     };
     let mut line: Vec<u8> = Vec::new();
     let mut chunk: [u8; 4096] = [0; 4096];
-    loop {
-        let read: usize = match pipe.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
+    while let Some(read) = read_chunk(&mut pipe, &mut chunk) {
         all.extend_from_slice(&chunk[..read]);
         for byte in &chunk[..read] {
             if *byte == b'\r' || *byte == b'\n' {
@@ -620,5 +628,32 @@ mod tests {
             .expect("capped --version");
         assert!(capped.truncated);
         assert_eq!(capped.output.stdout.len(), 4);
+    }
+
+    #[test]
+    fn read_chunk_retries_interrupted_reads() {
+        struct FlakyReader {
+            step: usize,
+        }
+
+        impl Read for FlakyReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.step += 1;
+                match self.step {
+                    1 => Err(std::io::Error::from(ErrorKind::Interrupted)),
+                    2 => {
+                        buf[..2].copy_from_slice(b"ok");
+                        Ok(2)
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+
+        let mut reader = FlakyReader { step: 0 };
+        let mut buf: [u8; 8] = [0; 8];
+        assert_eq!(read_chunk(&mut reader, &mut buf), Some(2));
+        assert_eq!(&buf[..2], b"ok");
+        assert_eq!(read_chunk(&mut reader, &mut buf), None);
     }
 }

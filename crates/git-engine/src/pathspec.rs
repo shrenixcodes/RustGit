@@ -42,13 +42,11 @@ pub fn validate_relative_path(path: &str) -> GitResult<()> {
     Ok(())
 }
 
-/// `C:`, `C:/...` or `C:\...`. Other names containing ':' are valid on Unix.
+/// `C:`, `C:foo`, `C:/...` or `C:\...` (drive-qualified and drive-relative Windows paths).
+/// Longer names containing `:` (such as `foo:bar`) remain valid on Unix.
 fn has_drive_prefix(path: &str) -> bool {
     let bytes: &[u8] = path.as_bytes();
-    bytes.len() >= 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes.len() == 2 || bytes[2] == b'/' || bytes[2] == b'\\')
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Encodes paths for `--pathspec-from-file=- --pathspec-file-nul`.
@@ -71,7 +69,10 @@ mod tests {
 
     #[test]
     fn accepts_normal_relative_paths() {
-        assert!(validate_relative_paths(&owned(&["a.txt", "dir/b c.rs", "ünï/*star*.md"])).is_ok());
+        assert!(
+            validate_relative_paths(&owned(&["a.txt", "dir/b c.rs", "ünï/*star*.md", "foo:bar"]))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -80,6 +81,9 @@ mod tests {
             "",
             "/etc/passwd",
             "\\x",
+            "C:",
+            "C:foo.txt",
+            "c:\\Windows",
             "C:/Windows",
             "a/../../b",
             "..",

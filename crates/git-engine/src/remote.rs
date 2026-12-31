@@ -14,7 +14,7 @@ use crate::history::validate_revision;
 use crate::integrate::{IntegrationResult, MergeStrategy, merge_branch, rebase_onto_upstream};
 use crate::redact::redact_credentials;
 use crate::refs::checked_out_branch;
-use crate::repository::{RepositoryLocation, discover};
+use crate::repository::{RepositoryLocation, discover, ensure_empty_or_absent_dir};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +35,7 @@ pub struct Progress {
 
 /// Parses lines such as `Receiving objects:  45% (450/1000), 1.2 MiB | 2 MiB/s`
 /// or `remote: Counting objects: 100% (5/5), done.`. Other lines yield `None`.
-pub fn parse_progress(line: &str) -> Option<Progress> {
+fn parse_progress(line: &str) -> Option<Progress> {
     let line: &str = line.strip_prefix("remote: ").unwrap_or(line).trim();
     let (phase, rest) = line.split_once(':')?;
     let rest: &str = rest.trim_start();
@@ -322,6 +322,8 @@ pub fn pull_fetch(
     let mut args: Vec<String> = vec!["fetch".to_owned(), "--progress".to_owned()];
     // "." means the upstream is a local branch; nothing to fetch.
     if remote != "." {
+        // End options before the configured remote name so a leading `-` cannot act as a flag.
+        args.push("--".to_owned());
         args.push(remote);
         run_network(git, root, &args, cancel, on_progress)?;
     }
@@ -471,7 +473,7 @@ pub fn delete_remote_branch(
 }
 
 /// Directory name Git would derive from a clone URL (`.../repo.git` -> `repo`).
-pub fn directory_name_from_url(url: &str) -> Option<String> {
+fn directory_name_from_url(url: &str) -> Option<String> {
     let trimmed: &str = url.trim_end_matches(['/', '\\']);
     let last: &str = trimmed.rsplit(['/', '\\', ':']).next()?;
     let name: &str = last.strip_suffix(".git").unwrap_or(last);
@@ -506,13 +508,7 @@ pub fn clone(
         )));
     }
     let target: PathBuf = parent.join(&name);
-    if target.exists() && std::fs::read_dir(&target)?.next().is_some() {
-        return Err(GitError::AlreadyExists(format!(
-            "'{}' is already there and is not empty.",
-            target.display()
-        )));
-    }
-    let existed: bool = target.exists();
+    let existed: bool = ensure_empty_or_absent_dir(&target)?;
 
     let args: Vec<String> = vec![
         "clone".to_owned(),
@@ -522,13 +518,14 @@ pub fn clone(
         target.to_string_lossy().into_owned(),
     ];
     if let Err(error) = run_network(git, parent, &args, cancel, on_progress) {
-        if target.exists() {
+        if target.symlink_metadata().is_ok() {
             // Only remove what this clone created; keep a pre-existing empty dir.
             let cleanup: std::io::Result<()> = if existed {
                 std::fs::read_dir(&target).and_then(|mut entries| {
                     entries.try_for_each(|entry| {
-                        let path: PathBuf = entry?.path();
-                        if path.is_dir() {
+                        let entry: std::fs::DirEntry = entry?;
+                        let path: PathBuf = entry.path();
+                        if entry.file_type()?.is_dir() {
                             std::fs::remove_dir_all(path)
                         } else {
                             std::fs::remove_file(path)

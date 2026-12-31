@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::commit::ensure_identity;
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
+use crate::refs::validate_branch_name;
 
 /// Location details of an opened repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -100,7 +101,7 @@ pub struct InitOptions {
     pub license_template: Option<String>,
 }
 
-pub fn gitignore_text(template: &str) -> Option<&'static str> {
+fn gitignore_text(template: &str) -> Option<&'static str> {
     match template.to_lowercase().as_str() {
         "node" => Some("node_modules/\ndist/\nbuild/\n.env\n.env.local\n*.log\ncoverage/\n"),
         "rust" => Some("/target/\n**/*.rs.bk\n*.exe\n*.pdb\n"),
@@ -113,7 +114,7 @@ pub fn gitignore_text(template: &str) -> Option<&'static str> {
     }
 }
 
-pub fn license_text(spdx: &str, year: u32, author: &str) -> Option<String> {
+fn license_text(spdx: &str, year: u32, author: &str) -> Option<String> {
     match spdx.to_lowercase().as_str() {
         "mit" => Some(format!(
             "MIT License\n\nCopyright (c) {year} {author}\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.\n"
@@ -196,6 +197,70 @@ fn write_new(path: PathBuf, content: &str) -> GitResult<()> {
     Ok(())
 }
 
+/// Verifies that `target` does not exist or is an empty directory.
+///
+/// Uses `symlink_metadata` so regular files return `AlreadyExists` (instead of
+/// an `ENOTDIR` I/O error from `read_dir`) and dangling symlinks are caught
+/// without following them. Returns `true` when an empty directory already exists.
+pub(crate) fn ensure_empty_or_absent_dir(target: &Path) -> GitResult<bool> {
+    let meta: std::fs::Metadata = match std::fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(GitError::AlreadyExists(format!(
+            "'{}' already exists as a symbolic link.",
+            target.display()
+        )));
+    }
+    if !meta.is_dir() {
+        return Err(GitError::AlreadyExists(format!(
+            "'{}' already exists and is not a folder.",
+            target.display()
+        )));
+    }
+    if std::fs::read_dir(target)?.next().is_some() {
+        return Err(GitError::AlreadyExists(format!(
+            "'{}' is already there and is not empty.",
+            target.display()
+        )));
+    }
+    Ok(true)
+}
+
+/// Returns ancestor directories of `path` that do not exist yet, outermost first.
+fn missing_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut missing: Vec<PathBuf> = path
+        .ancestors()
+        .take_while(|ancestor: &&Path| {
+            !ancestor.as_os_str().is_empty()
+                && matches!(ancestor.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+        })
+        .map(Path::to_path_buf)
+        .collect();
+    missing.reverse();
+    missing
+}
+
+/// Returns the UTC Gregorian calendar year for a Unix timestamp in seconds.
+///
+/// Uses Howard Hinnant's `civil_from_days` conversion so leap years and century
+/// boundaries are exact without pulling in a date crate.
+fn utc_year(unix_secs: u64) -> u32 {
+    let days: i64 = (unix_secs / 86_400) as i64;
+    let z: i64 = days + 719_468;
+    let era: i64 = z.div_euclid(146_097);
+    let doe: u64 = z.rem_euclid(146_097) as u64;
+    let yoe: u64 = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y: i64 = (yoe as i64) + era * 400;
+    let doy: u64 = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp: u64 = (5 * doy + 2) / 153;
+    let month: u64 = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year: i64 = y + i64::from(month <= 2);
+    u32::try_from(year).unwrap_or(1970)
+}
+
 /// Initializes a new repository at `path` with optional starter files and description.
 pub fn init_with_options(
     git: &GitExecutor,
@@ -204,82 +269,116 @@ pub fn init_with_options(
 ) -> GitResult<RepositoryLocation> {
     let files: Vec<&'static str> = starter_files(options);
     ensure_nothing_is_replaced(path, &files)?;
-    let existed: bool = path.exists();
-    std::fs::create_dir_all(path)?;
-    // Starter files are committed, which needs an identity: check before
-    // creating anything, so a missing one never leaves a half-made repository.
-    if !files.is_empty()
-        && let Err(error) = ensure_identity(git, path)
-    {
-        if !existed {
-            let _ = std::fs::remove_dir(path);
-        }
-        return Err(error);
-    }
-    let branch = options.initial_branch.as_deref().unwrap_or("main");
-    let branch_arg: String = format!("--initial-branch={branch}");
-    git.run(path, ["init", branch_arg.as_str()], None)?;
-
-    if let Some(desc) = &options.description {
-        let trimmed = desc.trim();
-        if !trimmed.is_empty() {
-            let _ = std::fs::write(path.join(".git").join("description"), trimmed);
-        }
+    let branch: &str = options.initial_branch.as_deref().unwrap_or("main");
+    let validation_cwd: PathBuf = path
+        .ancestors()
+        .find(|ancestor: &&Path| ancestor.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(std::env::temp_dir);
+    // Validate branch name and commit identity before creating any directories
+    // so rejected requests never leave empty folders behind.
+    validate_branch_name(git, &validation_cwd, branch)?;
+    if !files.is_empty() {
+        ensure_identity(git, &validation_cwd)?;
     }
 
-    let repo_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("repository");
+    let created_dirs: Vec<PathBuf> = missing_dirs(path);
+    if let Err(error) = std::fs::create_dir_all(path) {
+        for dir in created_dirs.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        return Err(error.into());
+    }
 
-    if options.readme {
-        let content = if let Some(desc) = &options.description {
+    let mut created_git: bool = false;
+    let mut created_files: Vec<PathBuf> = Vec::new();
+    let result: GitResult<RepositoryLocation> = (|| {
+        let branch_arg: String = format!("--initial-branch={branch}");
+        git.run(path, ["init", branch_arg.as_str()], None)?;
+        created_git = true;
+
+        if let Some(desc) = &options.description {
             let trimmed = desc.trim();
             if !trimmed.is_empty() {
-                format!("# {repo_name}\n\n{trimmed}\n")
+                let _ = std::fs::write(path.join(".git").join("description"), trimmed);
+            }
+        }
+
+        let repo_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("repository");
+
+        if options.readme {
+            let content = if let Some(desc) = &options.description {
+                let trimmed = desc.trim();
+                if !trimmed.is_empty() {
+                    format!("# {repo_name}\n\n{trimmed}\n")
+                } else {
+                    format!("# {repo_name}\n")
+                }
             } else {
                 format!("# {repo_name}\n")
+            };
+            let readme_path: PathBuf = path.join(README);
+            write_new(readme_path.clone(), &content)?;
+            created_files.push(readme_path);
+        }
+
+        if let Some(content) = options
+            .gitignore_template
+            .as_deref()
+            .and_then(gitignore_text)
+        {
+            let gitignore_path: PathBuf = path.join(GITIGNORE);
+            write_new(gitignore_path.clone(), content)?;
+            created_files.push(gitignore_path);
+        }
+
+        if let Some(template) = &options.license_template {
+            let author = git
+                .run(path, ["config", "user.name"], None)
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Contributor".to_owned());
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let year: u32 = utc_year(secs);
+            if let Some(content) = license_text(template, year, &author) {
+                let license_path: PathBuf = path.join(LICENSE);
+                write_new(license_path.clone(), &content)?;
+                created_files.push(license_path);
             }
+        }
+
+        if !files.is_empty() {
+            let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
+            args.extend(files);
+            git.run(path, args, None)?;
+            git.run(path, ["commit", "-m", "Initial commit"], None)?;
+        }
+
+        discover(git, path)
+    })();
+
+    if result.is_err() {
+        if let Some(root_created) = created_dirs.first() {
+            let _ = std::fs::remove_dir_all(root_created);
         } else {
-            format!("# {repo_name}\n")
-        };
-        write_new(path.join(README), &content)?;
-    }
-
-    if let Some(content) = options
-        .gitignore_template
-        .as_deref()
-        .and_then(gitignore_text)
-    {
-        write_new(path.join(GITIGNORE), content)?;
-    }
-
-    if let Some(template) = &options.license_template {
-        let author = git
-            .run(path, ["config", "user.name"], None)
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Contributor".to_owned());
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let year = (1970 + secs / 31_557_600) as u32;
-        if let Some(content) = license_text(template, year, &author) {
-            write_new(path.join(LICENSE), &content)?;
+            for file in &created_files {
+                let _ = std::fs::remove_file(file);
+            }
+            if created_git {
+                let _ = std::fs::remove_dir_all(path.join(".git"));
+            }
         }
     }
-
-    if !files.is_empty() {
-        let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
-        args.extend(files);
-        git.run(path, args, None)?;
-        git.run(path, ["commit", "-m", "Initial commit"], None)?;
-    }
-
-    discover(git, path)
+    result
 }
 
 /// Initializes a new repository at `path`, creating the directory if needed.
@@ -296,4 +395,18 @@ pub fn init(git: &GitExecutor, path: &Path, initial_branch: &str) -> GitResult<R
 
 fn normalize(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_exact_utc_year_across_boundaries() {
+        assert_eq!(utc_year(0), 1970);
+        assert_eq!(utc_year(951_782_400), 2000); // 2000-02-29T00:00:00Z
+        assert_eq!(utc_year(951_868_800), 2000); // 2000-03-01T00:00:00Z
+        assert_eq!(utc_year(1_735_689_599), 2024); // 2024-12-31T23:59:59Z
+        assert_eq!(utc_year(1_735_689_600), 2025); // 2025-01-01T00:00:00Z
+    }
 }

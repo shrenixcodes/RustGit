@@ -1,12 +1,13 @@
 //! Linked worktree management (`git worktree`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
 use crate::history::validate_revision;
+use crate::repository::ensure_empty_or_absent_dir;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,11 +111,7 @@ pub fn add_worktree(git: &GitExecutor, root: &Path, request: &AddWorktree<'_>) -
             "'{path}' cannot be the folder of a worktree."
         )));
     }
-    if request.path.exists() && std::fs::read_dir(request.path)?.next().is_some() {
-        return Err(GitError::AlreadyExists(format!(
-            "'{path}' is already there and is not empty."
-        )));
-    }
+    ensure_empty_or_absent_dir(request.path)?;
     let mut args: Vec<String> = vec!["worktree".to_owned(), "add".to_owned()];
     match (request.branch, request.new_branch, request.commit) {
         (Some(branch), None, None) => {
@@ -144,7 +141,17 @@ pub fn add_worktree(git: &GitExecutor, root: &Path, request: &AddWorktree<'_>) -
 }
 
 fn same_path(left: &str, right: &Path) -> bool {
-    let normalize = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let normalize = |path: &Path| -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| {
+            // Prunable worktrees no longer exist on disk, so canonicalize() fails.
+            // Fold case and separators on case-insensitive filesystems.
+            if cfg!(any(windows, target_os = "macos")) {
+                PathBuf::from(path.to_string_lossy().replace('\\', "/").to_lowercase())
+            } else {
+                path.to_path_buf()
+            }
+        })
+    };
     normalize(Path::new(left)) == normalize(right)
 }
 
@@ -211,5 +218,13 @@ mod tests {
         assert_eq!(worktrees[1].locked.as_deref(), Some(""));
         assert!(worktrees[2].prunable.is_some());
         assert!(!worktrees[2].is_main);
+    }
+
+    #[test]
+    fn same_path_handles_missing_worktree_casing() {
+        let left: &str = "Z:/rustgit-missing-dir/SubTree";
+        let right: &Path = Path::new("z:\\rustgit-missing-dir\\subtree");
+        let expected: bool = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(same_path(left, right), expected);
     }
 }

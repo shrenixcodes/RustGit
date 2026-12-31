@@ -12,6 +12,7 @@ use crate::diff::MAX_DIFF_BYTES;
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
 use crate::history::validate_revision;
+use crate::index::{UnmergedEntry, unmerged_entries};
 use crate::pathspec::validate_relative_path;
 use crate::refs::{branch_first, checked_out_branch, classify_overwrite};
 use crate::status::{ChangeKind, FileStatus, InProgress, StatusSnapshot, in_progress, read_status};
@@ -481,21 +482,74 @@ pub struct ConflictVersions {
     pub too_large: bool,
 }
 
-/// The conflicted file as it is on disk; `None` when there is no such file.
-fn read_working_file(root: &Path, path: &str) -> GitResult<Option<Vec<u8>>> {
+enum WorkingFile {
+    Missing,
+    Content(Vec<u8>),
+    /// Size and mtime avoid reading multi-hundred-MiB files while still detecting changes.
+    TooLarge(u64, Option<std::time::SystemTime>),
+    /// Symlinks are never followed or read; the link target is hashed for staleness checks.
+    Symlink(Option<std::path::PathBuf>),
+}
+
+enum StageBlob {
+    Content(Vec<u8>),
+    TooLarge(u64),
+}
+
+impl StageBlob {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Content(bytes) => bytes.len() as u64,
+            Self::TooLarge(size) => *size,
+        }
+    }
+}
+
+/// Inspects the conflicted file on disk via `symlink_metadata` before reading it,
+/// skipping symlinks and files larger than `MAX_DIFF_BYTES`.
+fn read_working_file(root: &Path, path: &str) -> GitResult<WorkingFile> {
     let target = root.join(path);
+    let meta: std::fs::Metadata = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(WorkingFile::Missing),
+        Err(error) => return Err(error.into()),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(WorkingFile::Symlink(std::fs::read_link(&target).ok()));
+    }
+    if meta.is_dir() {
+        return Ok(WorkingFile::Missing);
+    }
+    if meta.len() > MAX_DIFF_BYTES as u64 {
+        return Ok(WorkingFile::TooLarge(meta.len(), meta.modified().ok()));
+    }
     match std::fs::read(&target) {
-        Ok(content) => Ok(Some(content)),
-        Err(error) if error.kind() == ErrorKind::NotFound || target.is_dir() => Ok(None),
+        Ok(content) => Ok(WorkingFile::Content(content)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(WorkingFile::Missing),
         // For example locked by an editor. An empty text would be a lie that
         // could be saved over the file.
         Err(error) => Err(error.into()),
     }
 }
 
-fn working_id(content: Option<&Vec<u8>>) -> String {
+fn working_id(working: &WorkingFile) -> String {
     let mut hasher: DefaultHasher = DefaultHasher::new();
-    content.hash(&mut hasher);
+    match working {
+        WorkingFile::Missing => 0u8.hash(&mut hasher),
+        WorkingFile::Content(content) => {
+            1u8.hash(&mut hasher);
+            content.hash(&mut hasher);
+        }
+        WorkingFile::TooLarge(size, modified) => {
+            2u8.hash(&mut hasher);
+            size.hash(&mut hasher);
+            modified.hash(&mut hasher);
+        }
+        WorkingFile::Symlink(target) => {
+            3u8.hash(&mut hasher);
+            target.hash(&mut hasher);
+        }
+    }
     format!("{:016x}", hasher.finish())
 }
 
@@ -505,61 +559,77 @@ pub fn conflict_versions(
     path: &str,
 ) -> GitResult<ConflictVersions> {
     validate_relative_path(path)?;
-    let stages: String = git.run_text(
-        root,
-        ["--literal-pathspecs", "ls-files", "--unmerged", "--", path],
-    )?;
-    if stages.trim().is_empty() {
+    let entries: Vec<UnmergedEntry> = unmerged_entries(git, root, Some(path))?;
+    if entries.is_empty() {
         return Err(GitError::InvalidRequest(format!(
             "'{path}' has no conflict."
         )));
     }
-    let stage = |number: u8| -> GitResult<Option<Vec<u8>>> {
-        let present: bool = stages
-            .lines()
-            .any(|line: &str| line.split_whitespace().nth(2) == Some(&number.to_string()));
-        if !present {
+    let stage = |number: u8| -> GitResult<Option<StageBlob>> {
+        let Some(entry) = entries.iter().find(|entry| entry.stage == number) else {
             return Ok(None);
+        };
+        // Check blob size before reading so huge conflicted blobs do not exhaust RAM.
+        let size_text: String = git.run_text(root, ["cat-file", "-s", &entry.oid])?;
+        let size: u64 = size_text.trim().parse().map_err(|_| GitError::Parse {
+            command: "cat-file -s".to_owned(),
+            detail: format!("invalid blob size: {}", size_text.trim()),
+        })?;
+        if size > MAX_DIFF_BYTES as u64 {
+            return Ok(Some(StageBlob::TooLarge(size)));
         }
-        Ok(Some(
-            git.run(
-                root,
-                ["cat-file", "blob", &format!(":{number}:{path}")],
-                None,
-            )?
-            .stdout,
-        ))
+        Ok(Some(StageBlob::Content(
+            git.run(root, ["cat-file", "blob", &entry.oid], None)?
+                .stdout,
+        )))
     };
-    let base: Option<Vec<u8>> = stage(1)?;
-    let ours: Option<Vec<u8>> = stage(2)?;
-    let theirs: Option<Vec<u8>> = stage(3)?;
-    let working: Option<Vec<u8>> = read_working_file(root, path)?;
+    let base: Option<StageBlob> = stage(1)?;
+    let ours: Option<StageBlob> = stage(2)?;
+    let theirs: Option<StageBlob> = stage(3)?;
+    let working: WorkingFile = read_working_file(root, path)?;
 
-    let versions = || [&base, &ours, &theirs, &working].into_iter().flatten();
-    let binary: bool =
-        versions().any(|content: &Vec<u8>| content.iter().take(8000).any(|byte: &u8| *byte == 0));
-    let too_large: bool = versions().any(|content: &Vec<u8>| content.len() > MAX_DIFF_BYTES);
-    let encoding: TextEncoding = TextEncoding::of(versions());
-    let text = |content: &Option<Vec<u8>>| -> Option<String> {
+    let content_versions = || {
+        [&base, &ours, &theirs]
+            .into_iter()
+            .filter_map(|stage| match stage {
+                Some(StageBlob::Content(bytes)) => Some(bytes),
+                _ => None,
+            })
+            .chain(match &working {
+                WorkingFile::Content(bytes) => Some(bytes),
+                _ => None,
+            })
+    };
+    let binary: bool = content_versions()
+        .any(|content: &Vec<u8>| content.iter().take(8000).any(|byte: &u8| *byte == 0));
+    let too_large: bool = matches!(working, WorkingFile::TooLarge(_, _))
+        || [&base, &ours, &theirs]
+            .into_iter()
+            .any(|stage| matches!(stage, Some(StageBlob::TooLarge(_))));
+    let encoding: TextEncoding = TextEncoding::of(content_versions());
+    let text = |content: &Option<StageBlob>| -> Option<String> {
         if binary || too_large {
             return None;
         }
-        content
-            .as_ref()
-            .map(|bytes: &Vec<u8>| encoding.decode(bytes))
+        match content {
+            Some(StageBlob::Content(bytes)) => Some(encoding.decode(bytes)),
+            _ => None,
+        }
     };
-    let size =
-        |content: &Option<Vec<u8>>| content.as_ref().map(|bytes: &Vec<u8>| bytes.len() as u64);
+    let working_text: String = match &working {
+        WorkingFile::Content(bytes) if !binary && !too_large => encoding.decode(bytes),
+        _ => String::new(),
+    };
     let (ours_label, theirs_label) = labels(git, root)?;
     Ok(ConflictVersions {
         base: text(&base),
         ours: text(&ours),
         theirs: text(&theirs),
-        working: text(&working).unwrap_or_default(),
-        ours_size: size(&ours),
-        theirs_size: size(&theirs),
+        working: working_text,
+        ours_size: ours.as_ref().map(StageBlob::size),
+        theirs_size: theirs.as_ref().map(StageBlob::size),
         encoding,
-        working_id: working_id(working.as_ref()),
+        working_id: working_id(&working),
         ours_label,
         theirs_label,
         binary,
@@ -629,30 +699,21 @@ pub fn resolve_conflict(
     resolution: &ConflictResolution,
 ) -> GitResult<StatusSnapshot> {
     validate_relative_path(path)?;
-    let unmerged: String = git.run_text(
-        root,
-        ["--literal-pathspecs", "ls-files", "--unmerged", "--", path],
-    )?;
-    if unmerged.trim().is_empty() {
+    let unmerged: Vec<UnmergedEntry> = unmerged_entries(git, root, Some(path))?;
+    if unmerged.is_empty() {
         return Err(GitError::InvalidRequest(format!(
             "'{path}' has no conflict to resolve."
         )));
     }
-    let working: Option<Vec<u8>> = read_working_file(root, path)?;
-    if working_id(working.as_ref()) != based_on {
+    let working: WorkingFile = read_working_file(root, path)?;
+    if working_id(&working) != based_on {
         return Err(GitError::StaleDiff(path.to_owned()));
     }
     // Removing a file with `git rm` already records the resolution.
     let mut needs_add: bool = true;
-    let mut take = |flag: &str, stage: &str| -> GitResult<()> {
-        // Each line is "<mode> <oid> <stage>\t<path>". A side without a
-        // stage deleted the file, so taking it means removing the file.
-        let side_exists: bool = unmerged.lines().any(|line: &str| {
-            line.split('\t')
-                .next()
-                .and_then(|meta: &str| meta.split(' ').nth(2))
-                == Some(stage)
-        });
+    let mut take = |flag: &str, stage: u8| -> GitResult<()> {
+        // A side without a stage deleted the file, so taking it means removing the file.
+        let side_exists: bool = unmerged.iter().any(|entry| entry.stage == stage);
         needs_add = side_exists;
         let args: [&str; 5] = if side_exists {
             ["--literal-pathspecs", "checkout", flag, "--", path]
@@ -667,11 +728,14 @@ pub fn resolve_conflict(
             let content: Vec<u8> = encoding.encode(content)?;
             let target = root.join(path);
             ensure_no_symlink(root, &target)?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             std::fs::write(target, content)?;
         }
-        ConflictResolution::Ours => take("--ours", "2")?,
-        ConflictResolution::Theirs => take("--theirs", "3")?,
-        ConflictResolution::OnDisk if working.is_none() => {
+        ConflictResolution::Ours => take("--ours", 2)?,
+        ConflictResolution::Theirs => take("--theirs", 3)?,
+        ConflictResolution::OnDisk if matches!(working, WorkingFile::Missing) => {
             git.run(
                 root,
                 [
@@ -691,11 +755,7 @@ pub fn resolve_conflict(
     if needs_add {
         git.run(root, ["--literal-pathspecs", "add", "--", path], None)?;
     }
-    let remaining: String = git.run_text(
-        root,
-        ["--literal-pathspecs", "ls-files", "--unmerged", "--", path],
-    )?;
-    if !remaining.trim().is_empty() {
+    if !unmerged_entries(git, root, Some(path))?.is_empty() {
         return Err(GitError::CommandFailed {
             command: "add".to_owned(),
             exit_code: None,
@@ -710,6 +770,12 @@ pub fn resolve_conflict(
 /// staged, because Git has no copy of those.
 pub fn reopen_conflict(git: &GitExecutor, root: &Path, path: &str) -> GitResult<StatusSnapshot> {
     validate_relative_path(path)?;
+    // Git keeps resolve-undo entries for already-reopened conflicts, so check unmerged first.
+    if !unmerged_entries(git, root, Some(path))?.is_empty() {
+        return Err(GitError::InvalidRequest(format!(
+            "'{path}' is already conflicted."
+        )));
+    }
     let sides: Vec<u8> = git
         .run(
             root,
@@ -774,7 +840,10 @@ fn differs_from_index(git: &GitExecutor, root: &Path, path: &str) -> GitResult<b
         ["--literal-pathspecs", "ls-files", "--cached", "--", path],
     )?;
     if staged.is_empty() {
-        return Ok(read_working_file(root, path)?.is_some());
+        return Ok(!matches!(
+            read_working_file(root, path)?,
+            WorkingFile::Missing
+        ));
     }
     let differs: Output = git.run_unchecked(
         root,
@@ -819,6 +888,9 @@ mod tests {
 
     #[test]
     fn a_missing_file_and_an_empty_one_have_different_ids() {
-        assert_ne!(working_id(None), working_id(Some(&Vec::new())));
+        assert_ne!(
+            working_id(&WorkingFile::Missing),
+            working_id(&WorkingFile::Content(Vec::new()))
+        );
     }
 }

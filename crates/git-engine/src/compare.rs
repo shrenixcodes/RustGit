@@ -4,10 +4,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::diff::{FileDiff, parse_numstat};
+use crate::diff::FileDiff;
 use crate::error::{GitError, GitResult};
 use crate::executor::GitExecutor;
-use crate::history::{CommitFile, parse_name_status, tree_file_diff, validate_revision};
+use crate::history::{CommitFile, tree_file_diff, tree_files, validate_revision};
 use crate::refs::branch_first;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -70,47 +70,6 @@ fn from_commit(
     }
 }
 
-fn tree_changes(
-    git: &GitExecutor,
-    root: &Path,
-    from: Option<&str>,
-    to: &str,
-    mode: &str,
-) -> GitResult<Vec<u8>> {
-    let output: std::process::Output = match from {
-        Some(from) => git.run(
-            root,
-            [
-                "diff",
-                "-z",
-                "--find-renames",
-                "--no-ext-diff",
-                mode,
-                from,
-                to,
-                "--",
-            ],
-            None,
-        )?,
-        None => git.run(
-            root,
-            [
-                "diff-tree",
-                "-r",
-                "-z",
-                "--root",
-                "--find-renames",
-                "--no-commit-id",
-                mode,
-                to,
-                "--",
-            ],
-            None,
-        )?,
-    };
-    Ok(output.stdout)
-}
-
 pub fn compare_revisions(
     git: &GitExecutor,
     root: &Path,
@@ -138,16 +97,7 @@ pub fn compare_revisions(
     };
 
     let from: Option<String> = from_commit(git, root, &base, &head, merge_base)?;
-    let status_raw: Vec<u8> = tree_changes(git, root, from.as_deref(), &head, "--name-status")?;
-    let numstat_raw: Vec<u8> = tree_changes(git, root, from.as_deref(), &head, "--numstat")?;
-    let numstat = parse_numstat(&numstat_raw)?;
-    let mut files: Vec<CommitFile> = parse_name_status(&status_raw)?;
-    for file in &mut files {
-        if let Some(totals) = numstat.files.iter().find(|totals| totals.path == file.path) {
-            file.additions = totals.added;
-            file.deletions = totals.deleted;
-        }
-    }
+    let files: Vec<CommitFile> = tree_files(git, root, from.as_deref(), &head)?;
 
     Ok(Comparison {
         merge_base: if merge_base { from } else { None },

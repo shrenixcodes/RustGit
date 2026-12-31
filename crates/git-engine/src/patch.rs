@@ -81,14 +81,13 @@ pub fn apply_hunk(git: &GitExecutor, root: &Path, request: &HunkRequest<'_>) -> 
     }
 
     // Git has no index entry to patch for an untracked file: whole-file only.
+    // Only Unstaged diffs can be Untracked, and Unstage was rejected above.
     if diff.status == DiffFileStatus::Untracked {
         let paths: [String; 1] = [request.path.to_owned()];
-        return match request.action {
-            HunkAction::Stage => stage_paths(git, root, &paths),
-            HunkAction::Discard => discard_paths(git, root, &paths),
-            HunkAction::Unstage => Err(GitError::InvalidRequest(
-                "Nothing of a new file is staged yet.".to_owned(),
-            )),
+        return if request.action == HunkAction::Stage {
+            stage_paths(git, root, &paths)
+        } else {
+            discard_paths(git, root, &paths)
         };
     }
 

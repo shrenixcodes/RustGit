@@ -502,21 +502,8 @@ pub fn commit_details(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<Co
     let parents: Vec<String> = fields[1].split_whitespace().map(str::to_owned).collect();
     let resolved: String = fields[0].to_owned();
 
-    let status_raw: Vec<u8> = tree_diff(git, root, &resolved, parents.first(), "--name-status")?;
-    let numstat_raw: Vec<u8> = tree_diff(git, root, &resolved, parents.first(), "--numstat")?;
-    let numstat = parse_numstat(&numstat_raw)?;
-    let totals_by_path: HashMap<String, (Option<u32>, Option<u32>)> = numstat
-        .files
-        .into_iter()
-        .map(|totals| (totals.path, (totals.added, totals.deleted)))
-        .collect();
-    let mut files: Vec<CommitFile> = parse_name_status(&status_raw)?;
-    for file in &mut files {
-        if let Some(&(additions, deletions)) = totals_by_path.get(&file.path) {
-            file.additions = additions;
-            file.deletions = deletions;
-        }
-    }
+    let files: Vec<CommitFile> =
+        tree_files(git, root, parents.first().map(String::as_str), &resolved)?;
 
     Ok(CommitDetails {
         oid: resolved,
@@ -532,16 +519,42 @@ pub fn commit_details(git: &GitExecutor, root: &Path, oid: &str) -> GitResult<Co
     })
 }
 
-/// Raw `-z` output comparing `oid` with its first parent (or the empty tree).
-fn tree_diff(
+/// Changed files between two trees (`from = None` means the empty tree),
+/// with rename detection and per-file line counts joined via a hash map.
+pub(crate) fn tree_files(
     git: &GitExecutor,
     root: &Path,
-    oid: &str,
-    first_parent: Option<&String>,
+    from: Option<&str>,
+    to: &str,
+) -> GitResult<Vec<CommitFile>> {
+    let status_raw: Vec<u8> = tree_diff_raw(git, root, from, to, "--name-status")?;
+    let numstat_raw: Vec<u8> = tree_diff_raw(git, root, from, to, "--numstat")?;
+    let numstat = parse_numstat(&numstat_raw)?;
+    let totals_by_path: HashMap<String, (Option<u32>, Option<u32>)> = numstat
+        .files
+        .into_iter()
+        .map(|totals| (totals.path, (totals.added, totals.deleted)))
+        .collect();
+    let mut files: Vec<CommitFile> = parse_name_status(&status_raw)?;
+    for file in &mut files {
+        if let Some(&(additions, deletions)) = totals_by_path.get(&file.path) {
+            file.additions = additions;
+            file.deletions = deletions;
+        }
+    }
+    Ok(files)
+}
+
+/// Raw `-z` output comparing `to` with `from` (or the empty tree when `None`).
+fn tree_diff_raw(
+    git: &GitExecutor,
+    root: &Path,
+    from: Option<&str>,
+    to: &str,
     mode: &str,
 ) -> GitResult<Vec<u8>> {
-    let output: std::process::Output = match first_parent {
-        Some(parent) => git.run(
+    let output: std::process::Output = match from {
+        Some(from) => git.run(
             root,
             [
                 "diff",
@@ -549,8 +562,8 @@ fn tree_diff(
                 "--find-renames",
                 "--no-ext-diff",
                 mode,
-                parent,
-                oid,
+                from,
+                to,
                 "--",
             ],
             None,
@@ -565,7 +578,7 @@ fn tree_diff(
                 "--find-renames",
                 "--no-commit-id",
                 mode,
-                oid,
+                to,
                 "--",
             ],
             None,
@@ -647,6 +660,7 @@ pub(crate) fn tree_file_diff(
             "--no-commit-id",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
             "--find-renames",
             unified.as_str(),
             to,

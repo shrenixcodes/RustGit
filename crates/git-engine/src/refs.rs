@@ -193,8 +193,8 @@ fn head_state(git: &GitExecutor, root: &Path) -> GitResult<HeadState> {
     Ok(HeadState::Detached { oid })
 }
 
-fn validate_branch_name(git: &GitExecutor, root: &Path, name: &str) -> GitResult<()> {
-    if name.starts_with('-') || name.contains('\0') {
+pub(crate) fn validate_branch_name(git: &GitExecutor, root: &Path, name: &str) -> GitResult<()> {
+    if name.is_empty() || name.starts_with('-') || name.contains('\0') {
         return Err(GitError::InvalidRefName(name.to_owned()));
     }
     let output: std::process::Output =

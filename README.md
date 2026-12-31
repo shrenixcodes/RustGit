@@ -4,7 +4,7 @@
 
 A lightweight, fast, cross-platform Git desktop client built with Rust, Tauri 2, React, and the Git CLI directly—combining one continuous history, commits that open code first, side-by-side conflict resolution, and full keyboard control in a small native binary.
 
-> **Status: 0.6.0.** Installers for Windows, macOS, and Linux are available on the
+> **Status: 0.6.1.** Installers for Windows, macOS, and Linux are available on the
 > [releases page](https://github.com/shrenixcodes/RustGit/releases) (currently unsigned,
 > so OS Gatekeeper/SmartScreen warnings appear on first launch). RustGit also checks
 > GitHub Releases for newer versions. On Windows and macOS, RustGit prepares the
@@ -14,7 +14,7 @@ A lightweight, fast, cross-platform Git desktop client built with Rust, Tauri 2,
 
 - **Like an Instrument:** A dark display says which repository and branch you are in, what there is to pull and to push, and how much has been going on. Four keys do what you do all day: fetch, pull, push, commit. The light on a key is on when there is something to do.
 - **The History as Lines:** Every branch is a line in its own colour, every commit a ring on it, and an orange light marks the one that is checked out. Your next commit is the first row, at the end of a dashed line. The **Map** shows the same history from far away.
-- **Commit Chart:** A square for every day, coloured by who committed and blended where several people did. Point at a day for its commits and GitHub usernames, scroll to go back in time, and click to jump to that day in the history.
+- **Commit Chart:** A square for every day, coloured by who committed, mixed for two people and white for more. Point at a day for its commits and GitHub usernames, scroll to go back in time, and click to jump to that day in the history.
 - **Code First:** Click a commit, and the history folds back to its lines at the left. What the commit did becomes the headline, and all of its code is there to read, with its files beside it. Your uncommitted changes open the same way.
 - **Review & Staging in Place:** Unified and split diffs shared across working changes, commits, comparisons, and stashes, with word-level change emphasis, staged `+`/`−` line counts beside the commit message, optional whitespace ignoring, and staging/unstaging/discarding by file, hunk, or `Shift`-selected line ranges.
 - **History Search & Per-Commit Inspection:** Search commits by words of the message, `author:`, `branch:`, `since:`, `until:`, or SHA prefix; inspect commit metadata and changed files, with full-width diffs and wrapped lines, and cherry-pick or revert inline.

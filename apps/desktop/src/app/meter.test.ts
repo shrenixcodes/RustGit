@@ -78,14 +78,15 @@ describe("the meter", () => {
     expect(Object.fromEntries([...colourPeople(7, later)].map(([{ name }, colour]) => [name, colour]))).toEqual({ Ada: 0, Bo: 1, Cy: 2 });
   });
 
-  it("blends the colours of those who share a day, by how much they did", () => {
-    const meter = of(commit(1, "Ada", "a@x"), commit(1, "Bo", "b@x"), commit(2, "Ada", "a@x"), ...new Array<LogCommit>(99).fill(commit(3, "Ada", "a@x")), commit(3, "Bo", "b@x"));
+  it("mixes the colours of two who share a day, always to the same one, and shows more people as white", () => {
+    const ada = (days: number) => commit(days, "Ada", "a@x");
+    const bo = (days: number) => commit(days, "Bo", "b@x");
+    const meter = of(ada(1), bo(1), ada(2), ...Array.from({ length: 99 }, () => ada(3)), bo(3), ada(4), bo(4), bo(4), ada(5), bo(5), commit(5, "Cy", "c@x"));
     const colours = colourPeople(8, meter);
     const colourOf = (days: number): string => blend(dayOf(meter, days)?.people ?? [], colours);
     expect(colourOf(2)).toBe("var(--rg-screen-person-0)");
-    expect(colourOf(1)).toBe("color-mix(in oklab, var(--rg-screen-person-1) 50%, var(--rg-screen-person-0))");
-    // One among a hundred is still seen.
-    expect(colourOf(3)).toBe("color-mix(in oklab, var(--rg-screen-person-1) 23%, var(--rg-screen-person-0))");
+    expect([1, 3, 4].map(colourOf)).toEqual(new Array(3).fill("color-mix(in oklch, var(--rg-screen-person-0), var(--rg-screen-person-1))"));
+    expect(colourOf(5)).toBe("var(--rg-screen-strong)");
   });
 
   it("is brighter the more there is, and never too full", () => {

@@ -159,22 +159,13 @@ export function colourPeople(repositoryId: number, meter: Meter): ReadonlyMap<Pe
   );
 }
 
-/** More than this many colours in one square are mud. */
-const BLENDED = 4;
-/** Whoever took part has at least this share of the colour, or nobody would see it. */
-const LEAST_SHARE = 0.25;
-
-/** The colour of a day: that of who wrote it or, where they were several, theirs blended. */
+/**
+ * The colour of a day: that of who wrote it. Two people have one colour together,
+ * whoever did more, so that it can be learnt; it is mixed by hue, or blue and gold
+ * would be grey. More than two are white, as light is.
+ */
 export function blend(people: Day["people"], colours: ReadonlyMap<Person, number>): string {
-  const all: number = people.reduce((sum, { commits }) => sum + commits, 0);
-  let mixed = "";
-  let weight = 0;
-  for (const { person, commits } of people.slice(0, BLENDED)) {
-    const colour = `var(--rg-screen-person-${colours.get(person) ?? 0})`;
-    // In tenths: squares of the same colour are one path.
-    const share: number = Math.round(Math.max(LEAST_SHARE, commits / all) * 10) / 10;
-    weight += share;
-    mixed = mixed === "" ? colour : `color-mix(in oklab, ${colour} ${Math.round((share / weight) * 100)}%, ${mixed})`;
-  }
-  return mixed;
+  const [one, other, ...more] = [...new Set(people.map(({ person }) => colours.get(person) ?? 0))].sort((a, b) => a - b).map((colour) => `var(--rg-screen-person-${colour})`);
+  if (more.length > 0) return "var(--rg-screen-strong)";
+  return other === undefined ? (one ?? "") : `color-mix(in oklch, ${one}, ${other})`;
 }

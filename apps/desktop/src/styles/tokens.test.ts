@@ -58,9 +58,24 @@ const ON_FILL: ReadonlyArray<readonly [text: string, fill: string]> = [
   ...["key", "key-dark"].flatMap((key) => [key, `${key}-hover`].flatMap((face) => [[`${key}-text`, face] as const, [`${key}-sub`, face] as const])),
   // The display, also the parts of it that can be pressed.
   ...["screen", "screen-hover"].flatMap((screen) =>
-    ["text", "strong", "pull", "push", "now", "good", "bad", ...REFS.map((person) => `person-${person}`)].map((text) => [`screen-${text}`, screen] as const),
+    ["text", "strong", "pull", "push", "now", "good", "bad"].map((text) => [`screen-${text}`, screen] as const),
   ),
 ];
+
+/** How far apart two colours look, in OKLab times 100. */
+function difference(one: string, other: string): number {
+  const [a, b] = [one, other].map((hex) => {
+    const [red, green, blue] = [1, 3, 5].map((at) => {
+      const value: number = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    const l: number = Math.cbrt(0.4122 * red + 0.5363 * green + 0.0514 * blue);
+    const m: number = Math.cbrt(0.2119 * red + 0.6807 * green + 0.1074 * blue);
+    const s: number = Math.cbrt(0.0883 * red + 0.2817 * green + 0.63 * blue);
+    return [0.2105 * l + 0.7936 * m - 0.0041 * s, 1.978 * l - 2.4286 * m + 0.4506 * s, 0.0259 * l + 0.7828 * m - 0.8087 * s];
+  }) as [number[], number[]];
+  return 100 * Math.hypot(...a.map((value, index) => value - (b[index] as number)));
+}
 
 /** A translucent `rgb(r g b / a)` laid over an opaque colour. */
 function over(tint: string, base: string): string {
@@ -99,6 +114,13 @@ describe.each(Object.entries(THEMES))("contrast in the %s theme", (_name, tokens
 
   it("reads on its own fill", () => {
     expect(failures(ON_FILL.map(([text, fill]) => [`${text} on ${fill}`, colour(text), colour(fill)] as const), 4.5)).toEqual([]);
+  });
+
+  it("shows who committed on the squares of the display", () => {
+    expect(failures(REFS.map((person) => [`person-${person}`, colour(`screen-person-${person}`), colour("screen")] as const), 3)).toEqual([]);
+    // The squares are small: people have to look further apart there than on a large area.
+    const alike = REFS.flatMap((one) => REFS.filter((other) => other > one).map((other) => [one, other, difference(colour(`screen-person-${one}`), colour(`screen-person-${other}`))] as const));
+    expect(alike.filter(([, other, apart]) => apart < (other < 3 ? 25 : 15))).toEqual([]);
   });
 
   it("shows the lines of the history, borders of fields, ticks, scrollbars and where the keyboard is", () => {

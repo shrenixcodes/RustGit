@@ -2,6 +2,7 @@ import { details } from "../../services/results";
 import type { IntegrationResult } from "../../services/types";
 import { notify, type Notice } from "../../stores/notices";
 import { LOOSE_END, useWorkspace } from "../../stores/workspace";
+import { pluralizeFiles } from "../text";
 
 export type IntegrationRequest =
   | { kind: "merge"; source: string }
@@ -9,7 +10,7 @@ export type IntegrationRequest =
   | { kind: "cherry_pick" | "revert"; oid: string }
   | { kind: "continue" | "skip"; operation: string };
 
-const count = (files: number): string => (files === 1 ? "1 file has" : `${files.toLocaleString("en")} files have`);
+const count = (files: number): string => `${pluralizeFiles(files)} ${files === 1 ? "has" : "have"}`;
 
 /** What an integration did to `branch`, in one sentence. */
 export function describeIntegration(request: IntegrationRequest, result: IntegrationResult, branch: string): { text: string; tone: Notice["tone"] } {

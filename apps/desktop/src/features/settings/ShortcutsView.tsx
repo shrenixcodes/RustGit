@@ -2,17 +2,15 @@ import { useState } from "react";
 import { Search } from "lucide-react";
 import { SHORTCUT_GROUPS, type ShortcutEntry, type ShortcutGroup } from "../../app/shortcutReference";
 import { formatShortcut } from "../../app/shortcuts";
+import { EmptyState } from "../../components/EmptyState";
 import { Input } from "../../components/Input";
 import { Kbd } from "../../components/Kbd";
 import { Page, Section } from "../../components/Page";
+import { matchesSearchTerms } from "../search";
 
 /** The groups with only what matches: words of the action, or keys as they are written here ("ctrl+k"). */
 export function filterShortcuts(groups: readonly ShortcutGroup[], query: string): ShortcutGroup[] {
-  const words: string[] = query.toLowerCase().split(/\s+/).filter((word) => word !== "");
-  const matches = ({ action, keys }: ShortcutEntry): boolean => {
-    const text: string = `${action} ${keys.map((key) => formatShortcut(key)).join(" ")}`.toLowerCase();
-    return words.every((word) => text.includes(word));
-  };
+  const matches = ({ action, keys }: ShortcutEntry): boolean => matchesSearchTerms(query, action, ...keys.map((key) => formatShortcut(key)));
   return groups.map((group) => ({ ...group, entries: group.entries.filter(matches) })).filter((group) => group.entries.length > 0);
 }
 
@@ -31,7 +29,13 @@ export function ShortcutsView() {
         onChange={(event) => setQuery(event.target.value)}
         className="max-w-[340px]"
       />
-      {groups.length === 0 && <p role="status">No shortcut matches “{query.trim()}”.</p>}
+      {groups.length === 0 && (
+        <EmptyState
+          title="No shortcuts found"
+          description={<span role="status">No shortcut matches “{query.trim()}”.</span>}
+          className="px-0"
+        />
+      )}
       <div className="gap-x-12 min-[960px]:columns-2">
         {groups.map((group) => (
           <div key={group.title} className="mb-8 break-inside-avoid-column">

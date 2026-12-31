@@ -367,3 +367,63 @@ describe("one question at a time", () => {
     expect(useGitAction.getState().action).toBeNull();
   });
 });
+
+describe("edge cases in switching and publishing", () => {
+  it("offers Stash and switch when cached changed count is 0 but checkout hits would_overwrite_changes", async () => {
+    failure = { command: "checkout_branch", error: { kind: "would_overwrite_changes", message: "dirty", details: { paths: ["src/a.ts"] } } };
+    await ask({ kind: "switch", name: "feature" });
+    const question = await dialog("Switch to feature?");
+    expect(question.getByText("You have uncommitted changes on main.")).toBeTruthy();
+    expect(question.getByRole("alert").textContent).toContain("src/a.ts");
+    await userEvent.click(question.getByRole("button", { name: "Stash and switch" }));
+    expect(await said("Switched to feature. Your changes are in a stash.")).toBeTruthy();
+    expect(calls("create_stash")).toEqual([{ id: 1, message: "Changes on main", includeUntracked: true }]);
+  });
+
+  it("validates alternate branch names against refs and surfaces branch_exists on submission", async () => {
+    await ask({ kind: "switch", name: "origin/feature" });
+    const form = await dialog("You already have a branch named feature");
+    const input = form.getByRole("textbox", { name: "Name of the new branch" });
+    await userEvent.type(input, "main");
+    expect(form.getByText("There is already a branch named main.")).toBeTruthy();
+    expect(form.getByRole<HTMLButtonElement>("button", { name: "Create and switch" }).disabled).toBe(true);
+
+    await userEvent.clear(input);
+    failure = { command: "create_branch", error: { kind: "branch_exists", message: "Branch already exists on disk." } };
+    await userEvent.type(input, "feature-alt{Enter}");
+    expect(await form.findByText(/Branch already exists on disk\./)).toBeTruthy();
+  });
+
+  it("waits for refs and remotes before auto-starting switch or publish", async () => {
+    let resolveRefs!: (value: RefList) => void;
+    let resolveRemotes!: (value: Remote[]) => void;
+    const baseImpl = invokeMock.getMockImplementation() as (cmd: string) => Promise<unknown>;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "list_refs") return new Promise<RefList>((r) => (resolveRefs = r));
+      if (cmd === "list_remotes") return new Promise<Remote[]>((r) => (resolveRemotes = r));
+      return baseImpl(cmd);
+    });
+
+    renderWithClient(
+      <>
+        <GitActions repositoryId={1} />
+        <NoticeRegion />
+      </>,
+    );
+    await waitFor(() => expect(calls("repository_status")).toHaveLength(1));
+    await act(async () => {});
+
+    act(() => askGit({ kind: "switch", name: "origin/feature" }));
+    await act(async () => {});
+    expect(calls("checkout_branch")).toHaveLength(0);
+    await act(async () => resolveRefs(refs));
+    expect(await dialog("You already have a branch named feature")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    act(() => askGit({ kind: "publish", branch: "feature" }));
+    await act(async () => {});
+    expect(calls("start_push")).toHaveLength(0);
+    await act(async () => resolveRemotes(remotes));
+    await waitFor(() => expect(calls("start_push")).toHaveLength(1));
+  });
+});

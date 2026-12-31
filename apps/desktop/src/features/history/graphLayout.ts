@@ -153,8 +153,13 @@ export function layoutCommits(
     }
     const [firstParent, ...otherParents] = commit.parents;
     if (firstParent === undefined) {
-      state.lanes[lane] = null;
-      if (commit.open === true) outgoing.push({ lane, color });
+      if (commit.open === true) {
+        // Keep the lane reserved with an unmatchable sentinel so subsequent rows draw it passing through instead of reusing the lane.
+        state.lanes[lane] = `\0open:${commit.oid}`;
+        outgoing.push({ lane, color });
+      } else {
+        state.lanes[lane] = null;
+      }
     } else {
       const existing: number = state.lanes.indexOf(firstParent);
       // HEAD's first-parent line keeps its lane; other lines converge into it at the parent.

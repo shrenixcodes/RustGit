@@ -3,16 +3,15 @@ import { Button } from "../../components/Button";
 import { Checkbox } from "../../components/Checkbox";
 import { FormDialog } from "../../components/Dialog";
 import { ErrorNotice } from "../../components/ErrorNotice";
-import { FolderField } from "../../components/FolderField";
 import { Input, Select } from "../../components/Input";
 import { Field } from "../../components/Page";
-import { PathText } from "../../components/PathText";
 import { folderNameProblem, joinPath, likelyParentFolder, splitPath } from "../../services/folders";
 import { useInitRepository, useRepositories } from "../../services/queries";
 import type { RepositoryEntry } from "../../services/types";
 import { usePreferences } from "../../stores/preferences";
 import { useUi } from "../../stores/ui";
 import { useWorkspace } from "../../stores/workspace";
+import { FolderDestination } from "./FolderDestination";
 
 type Choice = readonly [value: string, label: string];
 
@@ -84,10 +83,18 @@ export function NewRepositoryDialog() {
       onSubmit={() => submit(true)}
       onCancel={close}
     >
-      <Field label="Name" hint={name.trim() !== "" && parent.trim() !== "" && <PathText path={path} className="block" />} problem={problem}>
-        <Input ref={first} value={name} spellCheck={false} autoComplete="off" placeholder="my-project" onChange={(event) => setName(event.target.value)} />
-      </Field>
-      <FolderField label="Into the folder" value={parent} onChange={setParent} />
+      <FolderDestination
+        order="name-first"
+        parent={parent}
+        onParentChange={setParent}
+        name={name}
+        onNameChange={setName}
+        nameLabel="Name"
+        namePlaceholder="my-project"
+        nameRef={first}
+        autoComplete="off"
+        problem={problem}
+      />
       <Field label="Description (optional)">
         <Input value={description} placeholder="What it is for, in one sentence" onChange={(event) => setDescription(event.target.value)} />
       </Field>

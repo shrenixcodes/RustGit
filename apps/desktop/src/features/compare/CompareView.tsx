@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowLeftRight } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { ErrorNotice } from "../../components/ErrorNotice";
@@ -8,11 +8,11 @@ import { Field, Page, Section } from "../../components/Page";
 import { SegmentedControl, type SegmentOption } from "../../components/SegmentedControl";
 import { ipc, type IpcError } from "../../services/ipc";
 import { queryKeys, useRefs, useRepositoryStatus } from "../../services/queries";
-import type { BranchStatus, Comparison, FileDiff, LogCommit, LogPage, RefEntry } from "../../services/types";
+import type { BranchStatus, Comparison, LogCommit, LogPage, RefEntry } from "../../services/types";
 import { useUi } from "../../stores/ui";
 import { useWorkspace } from "../../stores/workspace";
-import { ChangedFiles, type ChangedFile } from "../../thread/ChangedFiles";
-import { ReadOnlyDiff } from "../../thread/ReadOnlyDiff";
+import type { ChangedFile } from "../../thread/ChangedFiles";
+import { DiffPreview } from "../changes/DiffPreview";
 import { formatAbsolute, formatRelative, isoTime } from "../history/time";
 
 type Mode = "three" | "two";
@@ -67,8 +67,26 @@ function Compare({ repositoryId }: { repositoryId: number }) {
     queryKey: [...queryKeys.refs(repositoryId), "compare", base, head, mergeBase],
     queryFn: () => ipc.compareRevisions(repositoryId, base, head, mergeBase),
     enabled: base !== "" && head !== "",
+    placeholderData: keepPreviousData,
   });
   const { data } = comparison;
+  const diffQuery = useCallback(
+    (file: ChangedFile) => ({
+      queryKey: ["compare-diff", repositoryId, data?.base ?? "", data?.head ?? "", mergeBase, file.path],
+      queryFn: () =>
+        ipc.compareFileDiff({
+          id: repositoryId,
+          base: data?.base ?? "",
+          head: data?.head ?? "",
+          mergeBase,
+          path: file.path,
+          originalPath: file.originalPath ?? null,
+        }),
+      staleTime: Infinity,
+      gcTime: 60_000,
+    }),
+    [repositoryId, data?.base, data?.head, mergeBase],
+  );
 
   return (
     <>
@@ -110,7 +128,7 @@ function Compare({ repositoryId }: { repositoryId: number }) {
         <>
           {data.ahead > 0 && <CommitList repositoryId={repositoryId} range={`${data.base}..${data.head}`} count={data.ahead} title={`In ${head}, not in ${base}`} />}
           {data.behind > 0 && <CommitList repositoryId={repositoryId} range={`${data.head}..${data.base}`} count={data.behind} title={`In ${base}, not in ${head}`} />}
-          <CompareFiles key={`${data.base} ${data.head} ${mergeBase}`} repositoryId={repositoryId} comparison={data} mergeBase={mergeBase} />
+          <DiffPreview key={`${data.base} ${data.head} ${mergeBase}`} files={data.files} diffQuery={diffQuery} />
         </>
       )}
     </>
@@ -126,6 +144,11 @@ function RevisionField({ label, value, names, onChange }: { label: string; value
   }
   const commit = (): void => {
     const next: string = text.trim();
+    // Never commit an empty blur over an existing revision; restore the previous value instead.
+    if (next === "") {
+      setText(value);
+      return;
+    }
     if (next !== value) onChange(next);
   };
   return (
@@ -136,8 +159,12 @@ function RevisionField({ label, value, names, onChange }: { label: string; value
         placeholder="branch, tag or commit"
         spellCheck={false}
         onChange={(event) => {
-          setText(event.target.value);
-          if (names.includes(event.target.value)) onChange(event.target.value);
+          const next: string = event.target.value;
+          setText(next);
+          // Only auto-commit when the user picks from the datalist, not while typing a branch prefix like `main` for `main-v2`.
+          const native = event.nativeEvent;
+          const fromDatalist: boolean = !(native instanceof InputEvent) || native.inputType === "insertReplacementText" || native.inputType === "";
+          if (fromDatalist && names.includes(next)) onChange(next);
         }}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -146,40 +173,6 @@ function RevisionField({ label, value, names, onChange }: { label: string; value
       />
     </Field>
   );
-}
-
-function CompareFiles({ repositoryId, comparison, mergeBase }: { repositoryId: number; comparison: Comparison; mergeBase: boolean }) {
-  const { base, head, files } = comparison;
-  const diff = useCallback(
-    (file: ChangedFile, height: number) => <CompareDiff repositoryId={repositoryId} base={base} head={head} mergeBase={mergeBase} file={file} height={height} />,
-    [repositoryId, base, head, mergeBase],
-  );
-  return (
-    // Code goes up to the edge.
-    <div className="-mr-16 -ml-8">
-      <ChangedFiles files={files} diff={diff} />
-    </div>
-  );
-}
-
-interface CompareDiffProps {
-  repositoryId: number;
-  base: string;
-  head: string;
-  mergeBase: boolean;
-  file: ChangedFile;
-  height: number;
-}
-
-function CompareDiff({ repositoryId, base, head, mergeBase, file, height }: CompareDiffProps) {
-  const diff: UseQueryResult<FileDiff, IpcError> = useQuery({
-    // Resolved object ids: the diff never changes.
-    queryKey: ["compare-diff", repositoryId, base, head, mergeBase, file.path],
-    queryFn: () => ipc.compareFileDiff({ id: repositoryId, base, head, mergeBase, path: file.path, originalPath: file.originalPath ?? null }),
-    staleTime: Infinity,
-    gcTime: 60_000,
-  });
-  return <ReadOnlyDiff diff={diff} height={height} />;
 }
 
 /** The commits in `range` (`a..b`, resolved object ids), newest first. A click opens one in the history. */

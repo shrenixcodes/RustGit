@@ -36,8 +36,10 @@ export interface CodeColumns {
   split: number;
 }
 
+/** Width reserved per `.rg-line-number` column, allowing 5–6 digit line numbers without wrapping overflow. */
+const LINE_NUMBER_WIDTH = 48;
 /** What a line needs besides its text, see `.rg-line` in styles/index.css: numbers, sign, and room at the end. */
-const BESIDE = { unified: 2 * 40 + 32 + 24, split: 40 + 32 + 24 } as const;
+const BESIDE = { unified: 2 * LINE_NUMBER_WIDTH + 32 + 24, split: LINE_NUMBER_WIDTH + 32 + 24 } as const;
 /** Characters in the element that is measured. */
 export const PROBE = "0".repeat(100);
 const NOT_MEASURED: CodeColumns = { unified: Infinity, split: Infinity };
@@ -53,7 +55,7 @@ export function useCodeColumns(container: RefObject<HTMLElement | null>, probe: 
       const width: number = outer.clientWidth - inset;
       const letter: number = letters.getBoundingClientRect().width / PROBE.length;
       if (letter <= 0 || width <= 0) return;
-      const fits = (room: number): number => Math.max(10, Math.floor(room / letter + 0.01));
+      const fits = (room: number): number => Math.max(10, Math.floor(room / letter));
       const next: CodeColumns = { unified: fits(width - BESIDE.unified), split: fits((width - 1) / 2 - BESIDE.split) };
       setColumns((current) => (current.unified === next.unified && current.split === next.split ? current : next));
     };

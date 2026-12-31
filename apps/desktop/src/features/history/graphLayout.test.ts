@@ -146,4 +146,21 @@ describe("layoutCommits", () => {
     expect(Math.max(...rows.map((row) => row.width))).toBeLessThanOrEqual(2);
     expect(elapsed).toBeLessThan(500);
   });
+
+  it("keeps an open-parent commit lane reserved instead of terminating or reusing it", () => {
+    const commits: GraphCommit[] = [
+      { oid: "a", parents: [], open: true },
+      { oid: "b", parents: ["c"] },
+      { oid: "c", parents: [] },
+    ];
+    const { rows, state } = layoutCommits(commits, initialLayoutState("a"));
+    expect(rows[0]?.root).toBe(false);
+    expect(rows[0]?.outgoing).toEqual([{ lane: 0, color: 0 }]);
+    // Subsequent commits must not reuse lane 0, and lane 0 passes straight through.
+    expect(rows[1]?.lane).toBe(1);
+    expect(rows[1]?.passing).toEqual([{ lane: 0, color: 0 }]);
+    expect(rows[2]?.lane).toBe(1);
+    expect(rows[2]?.passing).toEqual([{ lane: 0, color: 0 }]);
+    expect(state.lanes[0]).not.toBeNull();
+  });
 });

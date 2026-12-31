@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
 import { GraphCell, NextCommit } from "./GraphCell";
 import { initialLayoutState, layoutCommits, type GraphCommit, type GraphRow } from "./graphLayout";
-import { contentLeftFor, laneCenterX, laneWidthFor, linesOf, MAX_DRAWN_LANES } from "./lines";
+import { contentLeftFor, laneCenterX, laneWidthFor, lineSizes, linesOf, MAX_DRAWN_LANES } from "./lines";
 
 const ROW = 34;
 const LANE = 20;
@@ -31,8 +31,9 @@ describe("lines of the history", () => {
       [commit("tip", "b1"), commit("head", "m"), commit("m", "a2", "b1"), commit("b2", "b1"), commit("b1", "a1"), commit("a2", "a1"), commit("x", "a1"), commit("a1", "a0"), commit("a0")],
       "head",
     );
-    // A line may start anywhere below the hole of the ring it comes from.
-    const atRing = (x: unknown, y: unknown): boolean => rows.some((row, index) => laneCenterX(row.lane, LANE) === x && Math.abs((y as number) - index * ROW - ROW / 2) < 5);
+    // A line may start anywhere on the ring outside its inner hole (including head/open rings).
+    const ringRadius: number = lineSizes(ROW, LANE).ring;
+    const atRing = (x: unknown, y: unknown): boolean => rows.some((row, index) => laneCenterX(row.lane, LANE) === x && Math.abs((y as number) - index * ROW - ROW / 2) < ringRadius);
     const loose = pieces.flatMap((piece) => {
       const others = pieces.filter((other) => other !== piece);
       return [piece.from, piece.to].filter(([x, y]) => {
@@ -81,7 +82,31 @@ describe("GraphCell", () => {
   it("has a line from an open commit to its page, in the colour of its branch", () => {
     const line = cell(row({ lane: 1, color: 3 }), { open: true }).querySelector("[data-open]");
     expect([line?.getAttribute("d"), line?.getAttribute("stroke")]).toEqual([`M${laneCenterX(1, LANE)} 17H104`, "var(--rg-lane-3)"]);
+    expect(line?.classList.contains("rg-line-grow")).toBe(true);
     expect(cell(row()).querySelector("[data-open]")).toBeNull();
+  });
+
+  it("keeps incoming bends outside head and open center holes and handles clamped lanes", () => {
+    const sizes = lineSizes(ROW, LANE);
+    const { rows } = draw([commit("head", "a", "b"), commit("b", "a"), commit("a")], "head");
+    const headRow = rows[0] as GraphRow;
+    const childRow = rows[1] as GraphRow;
+    const { bends } = linesOf(childRow, headRow, rows[2], ROW, LANE);
+    const numbers: number[] = (bends[0]?.d.match(/-?[\d.]+/g) ?? []).map(Number);
+    const startY: number = (numbers[1] as number) + ROW / 2;
+    expect(startY).toBeGreaterThan(sizes.light);
+    expect(startY).toBeGreaterThan(sizes.openHole);
+
+    const clamped = row({
+      lane: MAX_DRAWN_LANES + 2,
+      incoming: [
+        { lane: MAX_DRAWN_LANES, color: 1 },
+        { lane: MAX_DRAWN_LANES + 1, color: 2 },
+      ],
+      outgoing: [],
+    });
+    const rendered = cell(clamped);
+    expect(rendered.querySelectorAll("path")).toHaveLength(2);
   });
 
   it("goes on with the dashes where the row above ended", () => {

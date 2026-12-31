@@ -57,7 +57,7 @@ const SINGLE = String.raw`(?<![\p{L}\p{N}])'(?:\\.|[^'\\])*'`;
 const QUOTES = `${DOUBLE}|${SINGLE}`;
 /** `'x'`, but not a lifetime such as `'a`. */
 const CHARACTER = String.raw`'(?:\\[^']+|[^\\'])'`;
-const NUMBER = String.raw`\b(?:0[xob][\da-f_]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)\w*`;
+const NUMBER = String.raw`\b(?:0[xobXOB][\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\w*`;
 const WORD = String.raw`[\p{L}_$][\p{L}\p{N}_$]*`;
 const OPERATOR = String.raw`[=+\-*/<>!&|^%~?:]+`;
 /** Only at the start of a line or after a space. */
@@ -79,7 +79,7 @@ function build(recipe: Recipe): Language {
     !recipe.prose && `(?<operator>${OPERATOR})`,
   ];
   return {
-    pattern: new RegExp(parts.filter(Boolean).join("|"), "giu"),
+    pattern: new RegExp(parts.filter(Boolean).join("|"), recipe.anyCase === true ? "giu" : "gu"),
     blocks: new Map(blocks.map(([open, close, kind]) => [open, { kind, close }])),
     keywords: words(recipe.keywords),
     soft: words(recipe.soft),
@@ -134,7 +134,7 @@ const RECIPES: Record<string, Recipe> = {
   "py pyi pyw": {
     comment: "#",
     blocks: [TEXT_BLOCK, ["'''", "'''", "string"]],
-    string: String.raw`\b[rbfu]{1,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|${QUOTES}`,
+    string: String.raw`\b[rbfuRBFU]{1,2}(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|${QUOTES}`,
     name: String.raw`^\s*@[\w.]+`,
     keywords:
       "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield",
@@ -200,7 +200,7 @@ const RECIPES: Record<string, Recipe> = {
     string: QUOTES,
     special: String.raw`^\s*(?:ADD|ARG|CMD|COPY|ENTRYPOINT|ENV|EXPOSE|FROM|HEALTHCHECK|LABEL|ONBUILD|RUN|SHELL|STOPSIGNAL|USER|VOLUME|WORKDIR)\b`,
   },
-  "makefile mk cmake": { comment: "#", string: DOUBLE, name: String.raw`^[\w./%$()-]+(?=\s*:(?!=))`, keywords: "define else endef endif export ifdef ifeq ifndef ifneq include" },
+  "makefile mk cmake cmakelists.txt": { comment: "#", string: DOUBLE, name: String.raw`^[\w./%$()-]+(?=\s*:(?!=))`, keywords: "define else endef endif export ifdef ifeq ifndef ifneq include" },
   "html htm xml svg xhtml xaml csproj props targets plist resx wxs": {
     blocks: [["<!--", "-->", "comment"]],
     special: String.raw`<[/!?]?[\p{L}][\w:.-]*|[/?]?>`,
@@ -222,19 +222,42 @@ for (const key of ["css", "scss less styl"]) {
     string: QUOTES,
     special: String.raw`@[\w-]+|![\w-]+`,
     name: String.raw`(?:^|(?<=[{;]))\s*[\w-]+(?=\s*:\s)|--[\w-]+`,
-    number: String.raw`#[\da-f]{3,8}\b`,
+    number: String.raw`#[\da-fA-F]{3,8}\b`,
     word: String.raw`[\p{L}_-][\w-]*`,
   } satisfies Recipe);
 }
 
 /** Recipe by file ending or by whole name in lower case. */
 const recipes: ReadonlyMap<string, Recipe> = new Map(Object.entries(RECIPES).flatMap(([names, recipe]) => names.split(" ").map((name) => [name, recipe] as const)));
+/** Extensionless tool filenames whose stem still selects the language when suffixed (e.g., `Dockerfile.dev`). */
+const STEM_RECIPES: ReadonlySet<string> = new Set([
+  "dockerfile",
+  "makefile",
+  "env",
+  "envrc",
+  "gitignore",
+  "gitattributes",
+  "dockerignore",
+  "prettierignore",
+  "editorconfig",
+  "gitconfig",
+  "gitmodules",
+  "npmrc",
+]);
 const languages: Map<Recipe, Language | null> = new Map();
 
 /** The language of a file, by its name; null when it is not known. */
 export function languageOf(path: string): Language | null {
-  const name: string = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-  const recipe: Recipe | undefined = recipes.get(name.replace(/^\./, "")) ?? recipes.get(name.slice(name.lastIndexOf(".") + 1)) ?? recipes.get(name.split(".")[0] as string);
+  const slash: number = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const name: string = path.slice(slash + 1).toLowerCase();
+  const bare: string = name.replace(/^\./, "");
+  const dot: number = name.lastIndexOf(".");
+  const ext: string = dot >= 0 ? name.slice(dot + 1) : "";
+  const stem: string = bare.split(".")[0] ?? "";
+  const recipe: Recipe | undefined =
+    recipes.get(bare) ??
+    (ext !== "" ? recipes.get(ext) : undefined) ??
+    (STEM_RECIPES.has(stem) ? recipes.get(stem) : undefined);
   if (recipe === undefined) return null;
   let language: Language | null | undefined = languages.get(recipe);
   if (language === undefined) {
@@ -262,15 +285,117 @@ function closedAt(text: string, from: number, close: string): number {
   return -1;
 }
 
+const SOFT_NEXT = /\s+[\p{L}\p{N}_{*["'(]/yu;
+
+function tokenKindOf(groups: Partial<Record<TokenKind, string>>): TokenKind {
+  if (groups.comment !== undefined) return "comment";
+  if (groups.keyword !== undefined) return "keyword";
+  if (groups.function !== undefined) return "function";
+  if (groups.string !== undefined) return "string";
+  if (groups.number !== undefined) return "number";
+  return "operator";
+}
+
+/** Finds the closing `}` of `${...}` starting at `openBrace`, skipping nested strings, templates, and braces. */
+function findInterpolationEnd(text: string, openBrace: number): number {
+  let depth = 1;
+  let k: number = openBrace + 1;
+  while (k < text.length) {
+    const ch: string = text[k] as string;
+    if (ch === "\\") {
+      k += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      k += 1;
+      while (k < text.length) {
+        if (text[k] === "\\") k += 2;
+        else if (text[k++] === ch) break;
+      }
+      continue;
+    }
+    if (ch === "`") {
+      k += 1;
+      while (k < text.length) {
+        if (text[k] === "\\") {
+          k += 2;
+        } else if (text[k] === "$" && text[k + 1] === "{") {
+          const nestedEnd: number = findInterpolationEnd(text, k + 1);
+          if (nestedEnd < 0) return -1;
+          k = nestedEnd + 1;
+        } else if (text[k++] === "`") {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return k;
+    }
+    k += 1;
+  }
+  return -1;
+}
+
+/** Scans a template literal from `start` (with or without opening `` ` ``), returning tokens and closing index or -1. */
+function scanTemplate(
+  text: string,
+  start: number,
+  hasOpeningBacktick: boolean,
+  language: Language,
+): { tokens: Token[]; end: number } {
+  const tokens: Token[] = [];
+  let stringStart: number = start;
+  let i: number = start + (hasOpeningBacktick ? 1 : 0);
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "`") {
+      tokens.push({ start: stringStart, end: i + 1, kind: "string" });
+      return { tokens, end: i + 1 };
+    }
+    if (text[i] === "$" && text[i + 1] === "{") {
+      const closeBrace: number = findInterpolationEnd(text, i + 1);
+      if (closeBrace >= 0) {
+        tokens.push({ start: stringStart, end: i + 2, kind: "string" });
+        const { lastIndex } = language.pattern;
+        for (const token of tokenize(text.slice(i + 2, closeBrace), language).tokens) {
+          tokens.push({ ...token, start: token.start + i + 2, end: token.end + i + 2 });
+        }
+        language.pattern.lastIndex = lastIndex;
+        stringStart = closeBrace;
+        i = closeBrace + 1;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  if (text.length > stringStart) tokens.push({ start: stringStart, end: text.length, kind: "string" });
+  return { tokens, end: -1 };
+}
+
 /** Splits one line; `open` is what an earlier line left open. */
 export function tokenize(text: string, language: Language, open: Open = null): { tokens: Token[]; open: Open } {
   const tokens: Token[] = [];
   if (text.length > LONGEST_LINE) return { tokens, open };
   let from = 0;
   if (open !== null) {
-    from = closedAt(text, 0, open.close);
-    if (from < 0) return { tokens: text === "" ? tokens : [{ start: 0, end: text.length, kind: open.kind }], open };
-    tokens.push({ start: 0, end: from, kind: open.kind });
+    if (open.close === "`") {
+      const scanned = scanTemplate(text, 0, false, language);
+      if (scanned.end < 0) return { tokens: scanned.tokens, open };
+      tokens.push(...scanned.tokens);
+      from = scanned.end;
+    } else {
+      from = closedAt(text, 0, open.close);
+      if (from < 0) return { tokens: text === "" ? tokens : [{ start: 0, end: text.length, kind: open.kind }], open };
+      tokens.push({ start: 0, end: from, kind: open.kind });
+    }
   }
   const { pattern, blocks, keywords, soft, anyCase } = language;
   pattern.lastIndex = from;
@@ -282,10 +407,15 @@ export function tokenize(text: string, language: Language, open: Open = null): {
     if (groups.word !== undefined) {
       const word: string = anyCase ? found.toLowerCase() : found;
       const property: boolean = text[start - 1] === "." && text[start - 2] !== ".";
+      let isSoft = false;
+      if (!property && soft.has(word)) {
+        SOFT_NEXT.lastIndex = end;
+        isSoft = SOFT_NEXT.test(text);
+      }
       const kind: TokenKind | null =
-        !property && (keywords.has(word) || (soft.has(word) && /^\s+[\p{L}\p{N}_{*["'(]/u.test(text.slice(end, end + 8))))
+        !property && (keywords.has(word) || isSoft)
           ? "keyword"
-          : /^!?\(/.test(text.slice(end, end + 2))
+          : text[end] === "(" || (text[end] === "!" && text[end + 1] === "(")
             ? "function"
             : null;
       if (kind !== null) tokens.push({ start, end, kind });
@@ -293,33 +423,22 @@ export function tokenize(text: string, language: Language, open: Open = null): {
     }
     if (groups.open !== undefined) {
       const block = blocks.get(found) as NonNullable<Open>;
+      if (block.close === "`") {
+        const scanned = scanTemplate(text, start, true, language);
+        if (scanned.end < 0) return { tokens: [...tokens, ...scanned.tokens], open: block };
+        tokens.push(...scanned.tokens);
+        pattern.lastIndex = scanned.end;
+        continue;
+      }
       end = closedAt(text, end, block.close);
-      if (end < 0) return { tokens: [...tokens, ...within(text, start, text.length, block, language)], open: block };
-      tokens.push(...within(text, start, end, block, language));
+      if (end < 0) return { tokens: [...tokens, { start, end: text.length, kind: block.kind }], open: block };
+      tokens.push({ start, end, kind: block.kind });
       pattern.lastIndex = end;
       continue;
     }
-    const kind = (Object.keys(groups) as TokenKind[]).find((name) => groups[name] !== undefined) as TokenKind;
-    tokens.push({ start, end, kind });
+    tokens.push({ start, end, kind: tokenKindOf(groups) });
   }
   return { tokens, open: null };
-}
-
-/** A string or comment from `start` to `end`; what a template puts in with `${…}` is code again. */
-function within(text: string, start: number, end: number, block: NonNullable<Open>, language: Language): Token[] {
-  if (block.close !== "`" || !text.slice(start, end).includes("${")) return [{ start, end, kind: block.kind }];
-  const tokens: Token[] = [];
-  let from: number = start;
-  for (const hole of text.slice(start, end).matchAll(/\$\{([^{}`]*)\}/g)) {
-    const inside: number = start + hole.index + 2;
-    tokens.push({ start: from, end: inside, kind: block.kind });
-    const { lastIndex } = language.pattern;
-    for (const token of tokenize(hole[1] as string, language).tokens) tokens.push({ ...token, start: token.start + inside, end: token.end + inside });
-    language.pattern.lastIndex = lastIndex;
-    from = inside + (hole[1] as string).length;
-  }
-  tokens.push({ start: from, end, kind: block.kind });
-  return tokens;
 }
 
 const PLAIN: readonly Token[] = [];
@@ -336,11 +455,20 @@ const progress: WeakMap<DiffHunk, Progress> = new WeakMap();
 function openAtStart(hunk: DiffHunk, language: Language): Open {
   for (const [mark, block] of language.blocks) {
     if (block.close === mark || block.kind !== "comment") continue;
-    const line: DiffLine | undefined = hunk.lines.find(({ content }) => content.includes(mark) || content.includes(block.close));
-    if (line === undefined) continue;
-    const opens: number = line.content.indexOf(mark);
-    const closes: number = line.content.indexOf(block.close);
-    if (closes >= 0 && (opens < 0 || closes < opens)) return block;
+    for (const { content } of hunk.lines) {
+      if (!content.includes(mark) && !content.includes(block.close)) continue;
+      const { tokens, open } = tokenize(content, language, null);
+      const insideLiteralOrComment = (pos: number): boolean =>
+        tokens.some((token) => (token.kind === "string" || token.kind === "comment") && pos >= token.start && pos < token.end);
+      let closeAt: number = content.indexOf(block.close);
+      while (closeAt >= 0 && insideLiteralOrComment(closeAt)) {
+        closeAt = content.indexOf(block.close, closeAt + 1);
+      }
+      const openToken: Token | undefined = tokens.find((token) => token.kind === "comment" && content.startsWith(mark, token.start));
+      const openAt: number = openToken?.start ?? (open === block ? content.indexOf(mark) : -1);
+      if (closeAt >= 0 && (openAt < 0 || closeAt < openAt)) return block;
+      if (openAt >= 0) break;
+    }
   }
   return null;
 }

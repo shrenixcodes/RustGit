@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { ignoreRejection } from "../../services/events";
 import { toIpcError } from "../../services/ipc";
 import { pickFolder } from "../../services/folders";
 import { queryKeys, useAddRepository, useOpenRepository, useRemoveRepository, useRepositories, useSetRepositoryPinned } from "../../services/queries";
@@ -82,7 +83,18 @@ export function useRepositoryActions(): RepositoryActions {
       await forget(entry.id);
       if (openFailure?.repositoryId === entry.id) return setOpenFailure(null);
       if (gone) return notify(`${entry.name} is off the list.`);
-      notify(`${entry.name} is off the list. Its files are still in ${entry.path}.`, { action: { label: "Undo", run: () => void addRepository.mutateAsync(entry.path).catch(() => undefined) } });
+      notify(`${entry.name} is off the list. Its files are still in ${entry.path}.`, {
+        action: {
+          label: "Undo",
+          run: () =>
+            void addRepository
+              .mutateAsync(entry.path)
+              .then((restored) => {
+                if (entry.pinned) pin.mutate({ id: restored.id, pinned: true });
+              })
+              .catch(ignoreRejection),
+        },
+      });
     } catch (error: unknown) {
       explain({ repositoryId: entry.id, path: null }, `Could not take ${entry.name} out of the list`, error);
     }
@@ -101,7 +113,7 @@ export function useRepositoryActions(): RepositoryActions {
       // The old place is of no use any more, but only once the new one is in the list.
       if (found !== null && found.id !== entry.id) {
         if (entry.pinned) pin.mutate({ id: found.id, pinned: true });
-        await forget(entry.id).catch(() => undefined);
+        await forget(entry.id).catch(ignoreRejection);
       }
     },
     remove,

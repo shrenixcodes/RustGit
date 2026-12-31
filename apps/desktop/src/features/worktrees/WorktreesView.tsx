@@ -12,6 +12,7 @@ import { SegmentedControl, type SegmentOption } from "../../components/Segmented
 import { useRefs } from "../../services/queries";
 import { useWorktreeOperation, useWorktrees } from "../../services/repositoryQueries";
 import type { Worktree } from "../../services/types";
+import { notify } from "../../stores/notices";
 import { useWorkspace } from "../../stores/workspace";
 import { useRepositoryActions } from "../repositories/useRepositoryActions";
 
@@ -26,10 +27,14 @@ export function WorktreesView() {
   );
 }
 
+function worktreeBranch(worktree: Worktree): string | null {
+  if (worktree.bare || worktree.detached || worktree.branch === null) return null;
+  return worktree.branch.replace(/^refs\/heads\//, "");
+}
+
 export function worktreeTitle(worktree: Worktree): string {
   if (worktree.bare) return "bare";
-  if (worktree.detached || worktree.branch === null) return `detached at ${worktree.head?.slice(0, 7) ?? "?"}`;
-  return worktree.branch.replace(/^refs\/heads\//, "");
+  return worktreeBranch(worktree) ?? `detached at ${worktree.head?.slice(0, 7) ?? "?"}`;
 }
 
 /** The same folder, however its path is written. */
@@ -63,19 +68,23 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
   const [branch, setBranch] = useState<string>("");
   const [removing, setRemoving] = useState<Worktree | null>(null);
   const [force, setForce] = useState<boolean>(false);
-  const taken: ReadonlySet<string> = new Set((worktrees.data ?? []).map(worktreeTitle));
+  const taken: ReadonlySet<string> = new Set(
+    (worktrees.data ?? []).map(worktreeBranch).filter((branchName): branchName is string => branchName !== null),
+  );
   /** Git checks a branch out in one worktree at a time. */
   const free: string[] = (refs.data?.refs ?? []).filter((entry) => entry.kind === "local" && !taken.has(entry.shortName)).map((entry) => entry.shortName);
 
   const add = (event: FormEvent): void => {
     event.preventDefault();
+    const targetPath: string = path.trim();
     const name: string | null = branch.trim() === "" ? null : branch.trim();
     operation.mutate(
-      { kind: "add", path: path.trim(), branch: mode === "existing" ? name : null, newBranch: mode === "new" ? name : null, commit: mode === "detached" ? name : null },
+      { kind: "add", path: targetPath, branch: mode === "existing" ? name : null, newBranch: mode === "new" ? name : null, commit: mode === "detached" ? name : null },
       {
         onSuccess: () => {
           setPath("");
           setBranch("");
+          notify(`Added worktree at ${targetPath}.`);
         },
       },
     );
@@ -87,13 +96,24 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
 
   return (
     <>
+      {worktrees.isPending && <p className="rg-late text-fg-muted">Reading the worktrees…</p>}
       {worktrees.isError && <ErrorNotice title="Could not read the worktrees" error={worktrees.error} />}
       {worktrees.data !== undefined && (
         <Section
           title={worktrees.data.length === 1 ? "1 worktree" : `${worktrees.data.length} worktrees`}
           action={
             missing ? (
-              <Button variant="text" disabled={operation.isPending} title="Takes worktrees off this list whose folder is gone (git worktree prune)" onClick={() => operation.mutate({ kind: "prune" })}>
+              <Button
+                variant="text"
+                disabled={operation.isPending}
+                title="Takes worktrees off this list whose folder is gone (git worktree prune)"
+                onClick={() =>
+                  operation.mutate(
+                    { kind: "prune" },
+                    { onSuccess: () => notify("Removed missing worktrees from the list.") },
+                  )
+                }
+              >
                 Forget missing folders
               </Button>
             ) : undefined
@@ -108,6 +128,7 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
                 busy={operation.isPending}
                 onOpen={() => void openFolder(worktree.path)}
                 onRemove={() => {
+                  operation.reset();
                   setForce(false);
                   setRemoving(worktree);
                 }}
@@ -124,7 +145,15 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
             <div>
               <p className="mb-1 text-sm text-fg-secondary">Check out</p>
               <div className="flex h-8 items-center">
-                <SegmentedControl label="Check out" options={MODES} value={mode} onChange={setMode} />
+                <SegmentedControl
+                  label="Check out"
+                  options={MODES}
+                  value={mode}
+                  onChange={(next) => {
+                    setMode(next);
+                    setBranch("");
+                  }}
+                />
               </div>
             </div>
             <Field label={WHAT[mode].label} className="min-w-60 flex-1">
@@ -148,7 +177,7 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
         </form>
       </Section>
 
-      {operation.error !== null && <ErrorNotice title="Git did not change the worktrees" error={operation.error} />}
+      {removing === null && operation.error !== null && <ErrorNotice title="Git did not change the worktrees" error={operation.error} />}
 
       {removing !== null && (
         <ConfirmDialog
@@ -156,13 +185,28 @@ function WorktreeList({ repositoryId }: { repositoryId: number }) {
           confirmLabel={force ? "Remove with its changes" : "Remove worktree"}
           destructive
           busy={operation.isPending}
-          onCancel={() => setRemoving(null)}
-          onConfirm={() => operation.mutate({ kind: "remove", path: removing.path, force }, { onSettled: () => setRemoving(null) })}
+          onCancel={() => {
+            operation.reset();
+            setRemoving(null);
+          }}
+          onConfirm={() => {
+            const label: string = worktreeTitle(removing);
+            operation.mutate(
+              { kind: "remove", path: removing.path, force },
+              {
+                onSuccess: () => {
+                  setRemoving(null);
+                  notify(`Removed worktree ${label}.`);
+                },
+              },
+            );
+          }}
         >
           <p>This deletes the folder {removing.path} and the files in it. The branch and its commits stay in the repository.</p>
           <Checkbox checked={force} onChange={setForce} className="text-fg">
             Remove it even when it has uncommitted changes. They are lost.
           </Checkbox>
+          {operation.error !== null && <ErrorNotice title="Could not remove the worktree" error={operation.error} />}
         </ConfirmDialog>
       )}
     </>

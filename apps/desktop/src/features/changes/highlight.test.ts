@@ -14,11 +14,17 @@ const split = (path: string, text: string): string[] => read(text, tokenize(text
 describe("languageOf", () => {
   it("goes by the ending, by the whole name, and by the first part of the name", () => {
     expect(languageOf("src/app.tsx")).toBe(languageOf("lib/util.js"));
+    expect(languageOf("src\\app.tsx")).toBe(languageOf("src/app.tsx"));
     expect(languageOf("deploy/Dockerfile")).not.toBeNull();
     expect(languageOf("Dockerfile.dev")).toBe(languageOf("Dockerfile"));
+    expect(languageOf("Makefile.in")).toBe(languageOf("Makefile"));
+    expect(languageOf("CMakeLists.txt")).toBe(languageOf("Makefile"));
     expect(languageOf(".gitignore")).not.toBeNull();
     expect(languageOf("LICENSE")).toBeNull();
     expect(languageOf("photo.png")).toBeNull();
+    for (const plain of ["go.txt", "rs.log", "py.notes", "css.map", "c.bak"]) {
+      expect(languageOf(plain)).toBeNull();
+    }
   });
 });
 
@@ -45,8 +51,25 @@ describe("tokenize", () => {
     expect(split("a.tsx", "<p>Don't stop, it's fine</p>")).not.toContainEqual(expect.stringContaining("string:"));
   });
 
-  it("reads what a template puts in as code", () => {
+  it("reads what a template puts in as code, including nested braces, backticks, and continuation lines", () => {
     expect(split("a.ts", "`${count(1)} files in ${dir}`")).toEqual(["string:`${", "function:count", "number:1", "string:} files in ${", "string:}`"]);
+    expect(split("a.ts", "`${fn({ a: `inner ${1}` })}`")).toEqual([
+      "string:`${",
+      "function:fn",
+      "operator::",
+      "string:`inner ${",
+      "number:1",
+      "string:}`",
+      "string:}`",
+    ]);
+    const ts: Language = language("a.ts");
+    const continued = tokenize("value ${1 + 2} end`", ts, { kind: "string", close: "`" });
+    expect(read("value ${1 + 2} end`", continued.tokens)).toEqual(["string:value ${", "number:1", "operator:+", "number:2", "string:} end`"]);
+    expect(continued.open).toBeNull();
+    expect(split("a.ts", "type          Id = string")).toEqual(["keyword:type", "operator:="]);
+    expect(split("Dockerfile", "FROM node:20")).toEqual(["keyword:FROM", "operator::", "number:20"]);
+    expect(split("Dockerfile", "from scratch")).toEqual([]);
+    expect(split("a.sql", "select 1")).toEqual(["keyword:select", "number:1"]);
   });
 
   it("splits data files into keys and values", () => {
@@ -97,9 +120,11 @@ describe("tokensOf", () => {
     expect(kinds(hunk)).toEqual(["comment", "keyword number", "keyword number", "comment", "keyword number"]);
   });
 
-  it("sees that a hunk begins inside a comment", () => {
+  it("sees that a hunk begins inside a comment without false positives from strings or line comments", () => {
     expect(kinds(hunkOf(line("context", " * Says what it does."), line("add", " * if it can"), line("context", " */"), line("context", "return 1;")))).toEqual(["comment", "comment", "comment", "keyword number"]);
     expect(kinds(hunkOf(line("context", "a * b"), line("context", "/* x */")))).toEqual(["operator", "comment"]);
+    expect(kinds(hunkOf(line("context", 'const glob = "*/";'), line("context", "return 1;")))).toEqual(["keyword operator string", "keyword number"]);
+    expect(kinds(hunkOf(line("context", "// see */"), line("context", "return 1;")))).toEqual(["comment", "keyword number"]);
   });
 
   it("splits only as far as it has to, and only once", () => {

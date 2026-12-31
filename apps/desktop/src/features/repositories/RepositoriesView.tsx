@@ -7,8 +7,10 @@ import { Input } from "../../components/Input";
 import { Menu } from "../../components/Menu";
 import { Page } from "../../components/Page";
 import { PathText } from "../../components/PathText";
+import { useTimedFlag } from "../../components/useTimedFlag";
 import { useGitInfo, useRepositories } from "../../services/queries";
 import type { RepositoryEntry } from "../../services/types";
+import { notify } from "../../stores/notices";
 import { useUi, type OpenFailure } from "../../stores/ui";
 import { useWorkspace } from "../../stores/workspace";
 import { LinesPicture } from "../history/LinesPicture";
@@ -114,17 +116,30 @@ function RepositoryList({ actions, scrolls = false }: { actions: RepositoryActio
     setOpening(entry.id);
     void actions.open(entry.id).finally(() => setOpening((current) => (current === entry.id ? null : current)));
   };
-  /** Arrows go from one name to the next, and up from the first one into the field. */
+  /** Arrows go from one row (including its pin/menu controls) to the next, and up from the first row into the field. */
   const onArrow = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const active: HTMLElement | null = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (active?.closest("[role='menu']") != null) return;
     const names: HTMLElement[] = [...(list.current?.querySelectorAll<HTMLElement>("[data-name]") ?? [])];
-    const at: number = names.indexOf(document.activeElement as HTMLElement);
-    const next: HTMLElement | undefined = names[at + (event.key === "ArrowDown" ? 1 : -1)];
-    if (next === undefined && at !== 0) return;
+    const rowItem: HTMLElement | null = active?.closest("li") ?? null;
+    const rowButton: HTMLElement | null = rowItem !== null && list.current?.contains(rowItem) === true ? rowItem.querySelector<HTMLElement>("[data-name]") : null;
+    const at: number = rowButton !== null ? names.indexOf(rowButton) : -1;
+    if (event.key === "ArrowDown") {
+      const next: HTMLElement | undefined = at < 0 ? names[0] : names[at + 1];
+      if (next === undefined) return;
+      event.preventDefault();
+      next.focus();
+      return;
+    }
+    if (at < 0) return;
+    const prev: HTMLElement | null | undefined = at === 0 ? event.currentTarget.querySelector<HTMLElement>("input") : names[at - 1];
+    if (prev == null) return;
     event.preventDefault();
-    (next ?? event.currentTarget.querySelector<HTMLElement>("input"))?.focus();
+    prev.focus();
   };
 
+  if (repositories.isPending) return scrolls ? <p className="rg-late text-fg-muted">Reading repositories…</p> : null;
   if (repositories.data === undefined || repositories.data.length === 0) return null;
   return (
     <div onKeyDown={onArrow} className={scrolls ? "flex min-h-0 flex-1 flex-col" : ""}>
@@ -165,10 +180,24 @@ interface RowProps {
 
 function Row({ entry, active, opening, actions, onOpen, children }: RowProps) {
   const detailsId: string = useId();
+  const [copied, markCopied] = useTimedFlag();
   const quiet = "opacity-0 group-hover/repository:opacity-100 group-focus-within/repository:opacity-100 focus-visible:opacity-100";
+  const copyPath = (): void => {
+    if (navigator.clipboard?.writeText === undefined) {
+      notify("Clipboard is not available.", { tone: "attention" });
+      return;
+    }
+    void navigator.clipboard.writeText(entry.path).then(
+      () => {
+        markCopied();
+        notify(`Copied ${entry.path}.`);
+      },
+      () => notify("Could not copy the path.", { tone: "attention" }),
+    );
+  };
   return (
     <li>
-      <div className="group/repository relative flex min-h-12 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-hover">
+      <div className="group/repository rg-tile-press relative flex min-h-12 items-center gap-3 rounded-lg px-3 transition-colors hover:bg-hover">
         <RepositoryTile name={entry.name} path={entry.path} />
         <button
           type="button"
@@ -195,7 +224,7 @@ function Row({ entry, active, opening, actions, onOpen, children }: RowProps) {
             label={`More for ${entry.name}`}
             align="end"
             items={[
-              { id: "copy", label: "Copy path", run: () => void navigator.clipboard?.writeText(entry.path) },
+              { id: "copy", label: copied ? "Copied" : "Copy path", run: copyPath },
               { id: "locate", label: "It was moved…", run: () => void actions.locate(entry) },
               { id: "remove", label: "Remove from list", group: true, run: () => void actions.remove(entry) },
             ]}

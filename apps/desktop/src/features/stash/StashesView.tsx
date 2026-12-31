@@ -7,15 +7,18 @@ import { EmptyState } from "../../components/EmptyState";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Input } from "../../components/Input";
 import { Page, Section } from "../../components/Page";
+import { ipc } from "../../services/ipc";
 import { useRepositoryStatus } from "../../services/queries";
-import { useStashDetails, useStashes, useStashFileDiff, useStashOperation, type StashOutcome } from "../../services/repositoryQueries";
+import { queryKeys } from "../../services/queryClient";
+import { useStashDetails, useStashes, useStashOperation, type StashOutcome } from "../../services/repositoryQueries";
 import type { FileStatus, IntegrationResult, StashEntry } from "../../services/types";
 import { notify } from "../../stores/notices";
 import { useUi } from "../../stores/ui";
 import { LOOSE_END, useWorkspace } from "../../stores/workspace";
-import { ChangedFiles, type ChangedFile } from "../../thread/ChangedFiles";
-import { ReadOnlyDiff } from "../../thread/ReadOnlyDiff";
+import type { ChangedFile } from "../../thread/ChangedFiles";
+import { DiffPreview } from "../changes/DiffPreview";
 import { formatAbsolute, formatRelative, isoTime } from "../history/time";
+import { pluralizeFiles } from "../text";
 
 /** Uncommitted changes that were put aside. */
 export function StashesView() {
@@ -48,7 +51,17 @@ export function describeRestored({ outcome, conflicted, reason }: IntegrationRes
   return reason === null ? "The stashed changes are back." : "The stashed changes are back, but what was staged is not staged again. The stash stays in the list, so that nothing is lost.";
 }
 
-const files = (count: number): string => (count === 1 ? "1 file" : `${count.toLocaleString("en")} files`);
+const isNewFile = (file: FileStatus): boolean => file.unstaged === "untracked" && file.staged === null;
+
+function countStashFiles(fileList: readonly FileStatus[]): { newFiles: number; known: number } {
+  let newFiles = 0;
+  let known = 0;
+  for (const file of fileList) {
+    if (isNewFile(file)) newFiles += file.untrackedCount ?? 1;
+    else known += 1;
+  }
+  return { newFiles, known };
+}
 
 function StashList({ repositoryId }: { repositoryId: number }) {
   const stashes = useStashes(repositoryId);
@@ -56,9 +69,7 @@ function StashList({ repositoryId }: { repositoryId: number }) {
   const operation = useStashOperation(repositoryId);
   const [message, setMessage] = useState<string>("");
   const changed: readonly FileStatus[] = status.data?.files ?? [];
-  const isNew = (file: FileStatus): boolean => file.unstaged === "untracked" && file.staged === null;
-  const newFiles: number = changed.filter(isNew).reduce((sum, file) => sum + (file.untrackedCount ?? 1), 0);
-  const known: number = changed.length - changed.filter(isNew).length;
+  const { newFiles, known } = countStashFiles(changed);
   // New files are what is forgotten most easily, so they come along unless somebody says otherwise.
   const [withNew, setWithNew] = useState<boolean>(true);
   const count: number = known + (withNew ? newFiles : 0);
@@ -70,13 +81,22 @@ function StashList({ repositoryId }: { repositoryId: number }) {
     event.preventDefault();
     if (count === 0 || operation.isPending) return;
     setDone(null);
-    const text: string = `Stashed ${files(count)}.${!withNew && newFiles > 0 ? ` ${files(newFiles).replace("file", "new file")} stayed where ${newFiles === 1 ? "it is" : "they are"}.` : ""}`;
+    const before = { newFiles, known };
+    const includeNew: boolean = withNew && newFiles > 0;
     operation.mutate(
-      { kind: "create", message: message.trim() === "" ? null : message.trim(), includeUntracked: withNew && newFiles > 0 },
+      { kind: "create", message: message.trim() === "" ? null : message.trim(), includeUntracked: includeNew },
       {
-        onSuccess: () => {
+        onSuccess: (outcome) => {
           setMessage("");
-          setDone(text);
+          if (outcome.kind !== "status") return;
+          const after = countStashFiles(outcome.status.files);
+          const stashedKnown: number = Math.max(0, before.known - after.known);
+          const stashedNew: number = includeNew ? Math.max(0, before.newFiles - after.newFiles) : 0;
+          const stashed: number = stashedKnown + stashedNew || (includeNew ? before.known + before.newFiles : before.known);
+          const leftNew: number = after.newFiles;
+          setDone(
+            `Stashed ${pluralizeFiles(stashed)}.${!includeNew && leftNew > 0 ? ` ${pluralizeFiles(leftNew, "new file")} stayed where ${leftNew === 1 ? "it is" : "they are"}.` : ""}`,
+          );
         },
       },
     );
@@ -105,13 +125,13 @@ function StashList({ repositoryId }: { repositoryId: number }) {
         <div className="flex max-w-[720px] gap-2">
           <Input value={message} onChange={(event) => setMessage(event.target.value)} aria-label="Name of the stash" placeholder="What are these changes? (optional)" className="flex-1" />
           <Button type="submit" variant="primary" disabled={count === 0 || operation.isPending} className="h-8">
-            {count === 0 ? "Stash changes" : `Stash ${files(count)}`}
+            {count === 0 ? "Stash changes" : `Stash ${pluralizeFiles(count)}`}
           </Button>
         </div>
         <div className="mt-2 flex min-h-7 items-center gap-4 text-fg-muted">
           {newFiles > 0 && (
             <Checkbox checked={withNew} onChange={setWithNew} className="text-fg-secondary">
-              Include {newFiles === 1 ? "1 new file" : `${newFiles.toLocaleString("en")} new files`}
+              Include {pluralizeFiles(newFiles, "new file")}
             </Checkbox>
           )}
           {status.isSuccess && count === 0 && <span>{newFiles > 0 ? "Only new files are left, and they are not included." : "Nothing to stash: everything is committed."}</span>}
@@ -122,6 +142,7 @@ function StashList({ repositoryId }: { repositoryId: number }) {
       </form>
 
       {operation.error !== null && <ErrorNotice title="Git did not change the stash" error={operation.error} />}
+      {stashes.isPending && <p className="rg-late text-fg-muted">Reading the stash…</p>}
       {stashes.isError && <ErrorNotice title="Could not read the stash" error={stashes.error} />}
       {stashes.data?.length === 0 && <EmptyState title="Nothing is put aside" description="Stashed changes wait here until you bring them back, on this branch or on another one." className="px-0" />}
 
@@ -194,7 +215,7 @@ function Entry({ repositoryId, entry, open, busy, onToggle, onRestore, onDelete 
         </Button>
       </div>
       {open && (
-        <div className="pt-1 pb-6">
+        <div className="rg-fade-anim pt-1 pb-6">
           <StashFiles repositoryId={repositoryId} oid={entry.oid} />
         </div>
       )}
@@ -204,18 +225,25 @@ function Entry({ repositoryId, entry, open, busy, onToggle, onRestore, onDelete 
 
 function StashFiles({ repositoryId, oid }: { repositoryId: number; oid: string }) {
   const details = useStashDetails(repositoryId, oid);
-  const files: readonly ChangedFile[] = useMemo(() => (details.data?.files ?? []).map((file) => ({ path: file.path, kind: file.untracked ? "untracked" : file.kind })), [details.data]);
-  const diff = useCallback((file: ChangedFile, height: number) => <StashFileDiff repositoryId={repositoryId} oid={oid} path={file.path} height={height} />, [repositoryId, oid]);
+  const files: readonly ChangedFile[] = useMemo(
+    () =>
+      (details.data?.files ?? []).map((file) => ({
+        path: file.path,
+        originalPath: file.originalPath ?? null,
+        kind: file.untracked ? "untracked" : file.kind,
+      })),
+    [details.data],
+  );
+  const diffQuery = useCallback(
+    (file: ChangedFile) => ({
+      queryKey: [...queryKeys.stashContent(repositoryId, oid), "diff", file.path, 3],
+      queryFn: () => ipc.stashFileDiff(repositoryId, oid, file.path, 3),
+      staleTime: Infinity,
+      gcTime: 60_000,
+    }),
+    [repositoryId, oid],
+  );
   if (details.isPending) return <p className="rg-late px-3 text-fg-muted">Reading the stash…</p>;
   if (details.isError) return <ErrorNotice title="Could not read the stash" error={details.error} />;
-  return (
-    // Code goes up to the edge of the page.
-    <div className="-mr-13 -ml-5">
-      <ChangedFiles files={files} diff={diff} />
-    </div>
-  );
-}
-
-function StashFileDiff({ repositoryId, oid, path, height }: { repositoryId: number; oid: string; path: string; height: number }) {
-  return <ReadOnlyDiff diff={useStashFileDiff(repositoryId, oid, path, 3)} height={height} />;
+  return <DiffPreview files={files} diffQuery={diffQuery} edgeClassName="-mr-13 -ml-5" />;
 }

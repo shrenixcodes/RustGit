@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "../../components/Button";
 import { Dialog, DialogForm } from "../../components/Dialog";
 import { ErrorNotice } from "../../components/ErrorNotice";
-import { FolderField } from "../../components/FolderField";
 import { Input } from "../../components/Input";
 import { Field } from "../../components/Page";
 import { PathText } from "../../components/PathText";
@@ -17,6 +16,7 @@ import { notify } from "../../stores/notices";
 import { describeProgress, useOperations, type NetworkOperation } from "../../stores/operations";
 import { usePreferences, type CloneSource } from "../../stores/preferences";
 import { useUi } from "../../stores/ui";
+import { FolderDestination } from "./FolderDestination";
 import { GithubRepositoryPicker } from "./GithubRepositoryPicker";
 import { useRepositoryActions } from "./useRepositoryActions";
 
@@ -54,7 +54,7 @@ export function CloneDialog() {
   const [target, setTarget] = useState<string | null>(null);
   const [operationId, setOperationId] = useState<string | null>(null);
   const [result, setResult] = useState<IpcError | "cancelled" | null>(null);
-  const first = useRef<HTMLInputElement>(null);
+  const first = useRef<HTMLElement | null>(null);
   const here = useRef<boolean>(true);
 
   useEffect(() => {
@@ -71,7 +71,7 @@ export function CloneDialog() {
   const close = (): void => useUi.getState().setForm(null);
   const address: string = source === "github" ? (chosen?.cloneUrl ?? "") : addressFrom(typed);
   const folder: string = name.trim() || directoryNameFor(address);
-  const problem: string | null = folderNameProblem(name);
+  const problem: string | null = folder !== "" ? folderNameProblem(folder) : null;
 
   const clone = async (): Promise<void> => {
     const into: string = parent.trim();
@@ -112,13 +112,28 @@ export function CloneDialog() {
             <GithubRepositoryPicker chosen={chosen} onChoose={setChosen} field={first} />
           ) : (
             <Field label="Address" hint={address === typed.trim() ? "What a website shows under “Clone” or “Code”. For GitHub, owner/name is enough." : address}>
-              <Input ref={first} value={typed} spellCheck={false} autoComplete="off" placeholder="https://github.com/owner/name.git" onChange={(event) => setTyped(event.target.value)} />
+              <Input
+                ref={(node) => {
+                  first.current = node;
+                }}
+                value={typed}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="https://github.com/owner/name.git"
+                onChange={(event) => setTyped(event.target.value)}
+              />
             </Field>
           )}
-          <FolderField label="Into the folder" value={parent} onChange={setParent} />
-          <Field label="Name of the new folder" hint={folder !== "" && parent.trim() !== "" && <PathText path={joinPath(parent.trim(), folder)} className="block" />} problem={problem}>
-            <Input value={name} spellCheck={false} placeholder={directoryNameFor(address) || "the name of the repository"} onChange={(event) => setName(event.target.value)} />
-          </Field>
+          <FolderDestination
+            parent={parent}
+            onParentChange={setParent}
+            name={name}
+            onNameChange={setName}
+            resolvedName={folder}
+            nameLabel="Name of the new folder"
+            namePlaceholder={directoryNameFor(address) || "the name of the repository"}
+            problem={problem}
+          />
           {result === "cancelled" && <p role="status">Cancelled. Nothing was left in the folder.</p>}
           {result !== null && result !== "cancelled" && <ErrorNotice title={`${folder || "The repository"} was not cloned`} error={result} />}
         </DialogForm>

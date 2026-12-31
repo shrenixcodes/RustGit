@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { formatShortcut } from "../../app/shortcuts";
 import { Button } from "../../components/Button";
+import { Checkbox } from "../../components/Checkbox";
 import { CopyButton } from "../../components/CopyButton";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Page, Section } from "../../components/Page";
@@ -69,8 +70,10 @@ export function SettingsView() {
       </Section>
 
       <Section title="Git">
-        <Setting label="Fetch automatically" note="Looks for new commits every 5 minutes while RustGit is on the screen. It never asks for a password; a failure is only noted in the activity list." controls="auto-fetch">
-          <input id="auto-fetch" type="checkbox" checked={autoFetch} onChange={(event) => setAutoFetch(event.target.checked)} className="size-4" />
+        <Setting label="Fetch automatically" note="Looks for new commits every 5 minutes while RustGit is on the screen. It never asks for a password; a failure is only noted in the activity list.">
+          <Checkbox checked={autoFetch} onChange={setAutoFetch}>
+            <span className="sr-only">Fetch automatically</span>
+          </Checkbox>
         </Setting>
         <Setting label="Pull when both sides have new commits" note="Merge joins them with a commit. Rebase puts your commits on top of the others.">
           <SegmentedControl label="Pull when both sides have new commits" options={PULLS} value={pullMode} onChange={setPullMode} />
@@ -171,13 +174,16 @@ function NewVersion({ update }: { update: UpdateCheckResult }) {
 
 /** One setting: what it is and what it changes on the left, the choice on the right. `controls` is the id of a single field. */
 function Setting({ label, note, controls, children }: { label: string; note: ReactNode; controls?: string; children: ReactNode }) {
-  const Name = controls === undefined ? "p" : "label";
   return (
     <div data-setting className="flex flex-wrap items-center gap-x-8 gap-y-2 border-divider py-3 [[data-setting]+&]:border-t">
       <div className="min-w-64 flex-1">
-        <Name htmlFor={controls} className="font-semibold">
-          {label}
-        </Name>
+        {controls === undefined ? (
+          <p className="font-semibold">{label}</p>
+        ) : (
+          <label htmlFor={controls} className="font-semibold">
+            {label}
+          </label>
+        )}
         <div className="max-w-[64ch] text-fg-muted">{note}</div>
       </div>
       {children}

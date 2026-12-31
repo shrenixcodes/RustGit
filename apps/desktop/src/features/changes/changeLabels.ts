@@ -1,4 +1,5 @@
 import type { ChangeKind, FileStatus } from "../../services/types";
+import { matchesSearchTerms } from "../search";
 
 export const CHANGE_LABELS: Record<ChangeKind, { letter: string; label: string; tone: string }> = {
   modified: { letter: "M", label: "Modified", tone: "text-info" },
@@ -53,12 +54,7 @@ export function splitPath(path: string): { name: string; directory: string } {
 
 /** Case-insensitive match on the path (and original path for renames); all terms must match. */
 export function matchesFilter(file: FileStatus, query: string): boolean {
-  const terms: string[] = query.toLowerCase().split(/\s+/).filter((term: string) => term.length > 0);
-  if (terms.length === 0) {
-    return true;
-  }
-  const haystack: string = `${file.path}\n${file.originalPath ?? ""}`.toLowerCase();
-  return terms.every((term: string) => haystack.includes(term));
+  return matchesSearchTerms(query, file.path, file.originalPath);
 }
 
 /** Groups of the review stream. A file belongs to exactly one, so it appears once. */

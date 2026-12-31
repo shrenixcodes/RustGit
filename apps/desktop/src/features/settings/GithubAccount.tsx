@@ -6,6 +6,7 @@ import { CopyButton } from "../../components/CopyButton";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Input } from "../../components/Input";
 import { Field } from "../../components/Page";
+import { ignoreRejection } from "../../services/events";
 import { ipc, toIpcError, type IpcError } from "../../services/ipc";
 import { githubStatusKey, useGithubSignInEvents, useGithubStatus } from "../../services/github";
 import type { GithubDeviceCode, GithubSignInFinished } from "../../services/types";
@@ -52,11 +53,11 @@ export function GithubAccount() {
       const started: GithubDeviceCode = await ipc.githubStartSignIn();
       setCode(started);
       // Take the person straight to the page where the code is entered.
-      void ipc.openGithubPage(started.verification_uri).catch(() => {});
+      void ipc.openGithubPage(started.verification_uri).catch(ignoreRejection);
     });
   const cancel = (): void => {
     setCode(null);
-    void ipc.githubCancelSignIn().catch(() => {});
+    void ipc.githubCancelSignIn().catch(ignoreRejection);
   };
   const signOut = (): Promise<void> =>
     attempt("Could not sign out", async () => {
@@ -92,7 +93,7 @@ export function GithubAccount() {
           </Button>
         </div>
       ) : code !== null ? (
-        <div role="status" className="rounded-xl bg-fill px-5 py-4">
+        <div role="status" className="rg-notice-anim rounded-xl bg-fill px-5 py-4">
           <p>
             Enter this code on <span className="font-semibold">{code.verification_uri.replace("https://", "")}</span>, and allow RustGit there.
           </p>
@@ -103,7 +104,7 @@ export function GithubAccount() {
             <CopyButton value={code.user_code} label="Copy the code" />
           </p>
           <div className="mt-3 flex items-center gap-2">
-            <Button onClick={() => void ipc.openGithubPage(code.verification_uri).catch(() => {})}>Open the page again</Button>
+            <Button onClick={() => void ipc.openGithubPage(code.verification_uri).catch(ignoreRejection)}>Open the page again</Button>
             <Button variant="text" onClick={cancel}>
               Cancel
             </Button>
@@ -125,7 +126,7 @@ export function GithubAccount() {
             </div>
           )}
           {(withToken || !configured) && (
-            <form onSubmit={saveToken} aria-label="Sign in with a token">
+            <form onSubmit={saveToken} aria-label="Sign in with a token" className="rg-notice-anim">
               <div className="flex max-w-[720px] items-end gap-2">
                 <Field label="GitHub token" className="min-w-0 flex-1">
                   <Input
@@ -149,7 +150,7 @@ export function GithubAccount() {
               </div>
               <p className="mt-2 text-fg-muted">
                 A token is a password for apps.{" "}
-                <Button variant="text" onClick={() => void ipc.openGithubPage(NEW_TOKEN).catch(() => {})} className="-mx-1 h-6">
+                <Button variant="text" onClick={() => void ipc.openGithubPage(NEW_TOKEN).catch(ignoreRejection)} className="-mx-1 h-6">
                   Make one on GitHub
                 </Button>{" "}
                 It needs the permission “repo”, which is already ticked there.

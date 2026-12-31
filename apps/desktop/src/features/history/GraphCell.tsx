@@ -33,13 +33,21 @@ export const GraphCell = memo(function GraphCell({ row, above, below, width, hei
   return (
     <svg data-graph-cell aria-hidden width={width} height={height} fill="none" strokeWidth={sizes.line} className="block shrink-0 overflow-visible">
       {next !== undefined && <NextLine x={x(0)} from={0} to={next === "full" ? height : middle} top={top} />}
-      {bends.map((line) => (
-        <path key={line.d} d={line.d} stroke={laneColor(line.color)} />
+      {bends.map((line, index) => (
+        <path key={`${index}-${line.lane}`} d={line.d} stroke={laneColor(line.color)} />
       ))}
-      {straight.map(({ lane, color, from, to }) => (
-        <path key={`${lane} ${from}`} d={`M${x(lane)} ${from}V${to}`} stroke={laneColor(color)} />
+      {straight.map(({ lane, color, from, to }, index) => (
+        <path key={`${index}-${lane}`} d={`M${x(lane)} ${from}V${to}`} stroke={laneColor(color)} />
       ))}
-      {open && <path data-open d={`M${x(row.lane)} ${middle}H${width}`} stroke={laneColor(row.color)} />}
+      {open && (
+        <path
+          data-open
+          className="rg-line-grow"
+          style={{ transformOrigin: `${x(row.lane)}px ${middle}px` }}
+          d={`M${x(row.lane)} ${middle}H${width}`}
+          stroke={laneColor(row.color)}
+        />
+      )}
       <Ring x={x(row.lane)} y={middle} row={row} head={head} open={open} sizes={sizes} />
     </svg>
   );

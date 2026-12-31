@@ -4,6 +4,7 @@ import { Checkbox } from "../../components/Checkbox";
 import { ErrorNotice } from "../../components/ErrorNotice";
 import { Input } from "../../components/Input";
 import { Field, Section } from "../../components/Page";
+import { ignoreRejection } from "../../services/events";
 import { ipc, toIpcError, type IpcError } from "../../services/ipc";
 import { useGithubStatus } from "../../services/github";
 import { startOperation, whenFinished } from "../../services/network";
@@ -80,13 +81,24 @@ export function PublishToGithub({ repositoryId, defaultName }: { repositoryId: n
     try {
       const target: OnGithub = existing ?? (await ipc.githubCreateRepository(name.trim(), isPrivate, description.trim() || undefined));
       setCreated(target);
-      const known = remotes.data?.find((remote) => remote.fetchUrl === target.cloneUrl);
-      if (known === undefined) await addRemote.mutateAsync({ kind: "add", name: "origin", url: target.cloneUrl });
+      const byUrl = remotes.data?.find((remote) => remote.fetchUrl === target.cloneUrl);
+      const byOrigin = remotes.data?.find((remote) => remote.name === "origin");
+      let targetRemote: string = byUrl?.name ?? "origin";
+      if (byUrl === undefined) {
+        if (byOrigin !== undefined) {
+          await addRemote.mutateAsync({ kind: "set_url", name: "origin", url: target.cloneUrl, push: false });
+          if (byOrigin.pushUrl !== null && byOrigin.pushUrl !== byOrigin.fetchUrl) {
+            await addRemote.mutateAsync({ kind: "set_url", name: "origin", url: target.cloneUrl, push: true });
+          }
+        } else {
+          await addRemote.mutateAsync({ kind: "add", name: "origin", url: target.cloneUrl });
+        }
+      }
       const operation: string = await startOperation({
         kind: "push",
         label: `Publish ${branch} to GitHub`,
         repositoryId,
-        start: () => ipc.startPush({ id: repositoryId, remote: known?.name ?? "origin", branch, setUpstream: true, forceWithLease: false }),
+        start: () => ipc.startPush({ id: repositoryId, remote: targetRemote, branch, setUpstream: true, forceWithLease: false }),
       });
       const finished: OperationFinishedEvent = await whenFinished(operation);
       if (finished.outcome !== "succeeded") throw finished.error ?? { kind: "operation_cancelled", message: "The push was cancelled." };
@@ -111,7 +123,7 @@ export function PublishToGithub({ repositoryId, defaultName }: { repositoryId: n
           <span>
             <strong className="font-bold">{created.fullName}</strong> is on GitHub, with everything on {branch}.
           </span>
-          <Button variant="text" onClick={() => void ipc.openGithubPage(`https://github.com/${created.fullName}`).catch(() => {})}>
+          <Button variant="text" onClick={() => void ipc.openGithubPage(`https://github.com/${created.fullName}`).catch(ignoreRejection)}>
             Open on GitHub
           </Button>
         </p>

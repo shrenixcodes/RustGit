@@ -2,6 +2,7 @@ import { useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject }
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Check, Search } from "lucide-react";
 import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
 import { FIELD, Input } from "../../components/Input";
 import { useGithubStatus } from "../../services/github";
 import { ipc, type IpcError } from "../../services/ipc";
@@ -21,8 +22,8 @@ export function filterGithubRepositories(repositories: readonly GithubRepository
 interface GithubRepositoryPickerProps {
   chosen: GithubRepository | null;
   onChoose: (repository: GithubRepository) => void;
-  /** The field to type in. */
-  field: RefObject<HTMLInputElement | null>;
+  /** Initial-focus target (search input when signed in, or connect button otherwise). */
+  field: RefObject<HTMLElement | null>;
 }
 
 /** The repositories of the connected GitHub account, one of which can be chosen. */
@@ -50,7 +51,7 @@ export function GithubRepositoryPicker({ chosen, onChoose, field }: GithubReposi
       </Frame>
     );
   }
-  if (!connected) return <ConnectFirst />;
+  if (!connected) return <ConnectFirst field={field} />;
 
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Enter" || shown[0] === undefined || (chosen !== null && shown.includes(chosen))) return;
@@ -61,7 +62,9 @@ export function GithubRepositoryPicker({ chosen, onChoose, field }: GithubReposi
   return (
     <div className="space-y-2">
       <Input
-        ref={field}
+        ref={(node) => {
+          field.current = node;
+        }}
         type="search"
         aria-label="Find one of your GitHub repositories"
         placeholder="Name or description"
@@ -86,7 +89,13 @@ export function GithubRepositoryPicker({ chosen, onChoose, field }: GithubReposi
           {shown.map((repository) => (
             <Row key={repository.fullName} repository={repository} chosen={repository.fullName === chosen?.fullName} onChoose={onChoose} />
           ))}
-          {shown.length === 0 && <p className="px-2.5 py-2 text-fg-muted">{query.trim() === "" ? "This account has no repositories yet." : `Nothing here matches “${query.trim()}”.`}</p>}
+          {shown.length === 0 && (
+            <EmptyState
+              title={query.trim() === "" ? "No repositories yet" : "No matching repositories"}
+              description={query.trim() === "" ? "This account has no repositories yet." : `Nothing here matches “${query.trim()}”.`}
+              className="px-4 py-6"
+            />
+          )}
           {repositories.hasNextPage && (
             <Button variant="text" disabled={repositories.isFetchingNextPage} onClick={() => void repositories.fetchNextPage()} className="mx-0.5">
               {repositories.isFetchingNextPage ? "Loading…" : `Load more than these ${(repositories.data?.length ?? 0).toLocaleString("en")}`}
@@ -116,7 +125,7 @@ function Row({ repository, chosen, onChoose }: { repository: GithubRepository; c
   );
 }
 
-function ConnectFirst() {
+function ConnectFirst({ field }: { field: RefObject<HTMLElement | null> }) {
   const connect = (): void => {
     const { setForm, setSheet } = useUi.getState();
     setForm(null);
@@ -125,7 +134,13 @@ function ConnectFirst() {
   return (
     <Frame>
       <p className="text-fg-secondary">Connect your GitHub account, and all your repositories are listed here. Cloning from an address works without it.</p>
-      <Button className="mt-3" onClick={connect}>
+      <Button
+        ref={(node) => {
+          field.current = node;
+        }}
+        className="mt-3"
+        onClick={connect}
+      >
         Connect GitHub…
       </Button>
     </Frame>

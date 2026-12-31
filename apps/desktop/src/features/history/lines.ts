@@ -67,7 +67,7 @@ export interface RowLines {
 }
 
 /** From one place to another, leaving and arriving straight up and down. */
-export function bend(x1: number, y1: number, x2: number, y2: number): string {
+function bend(x1: number, y1: number, x2: number, y2: number): string {
   const middle: number = (y1 + y2) / 2;
   return `M${x1} ${y1}C${x1} ${middle} ${x2} ${middle} ${x2} ${y2}`;
 }
@@ -88,8 +88,9 @@ const closed = (row: GraphRow | undefined): ReadonlySet<number> => new Set((row?
  */
 export function linesOf(row: GraphRow, above: GraphRow | undefined, below: GraphRow | undefined, height: number, laneWidth: number): RowLines {
   const middle: number = height / 2;
-  // This row is painted over the one above: a line that comes from the commit there leaves the hole of its ring free.
-  const belowHole: number = lineSizes(height, laneWidth).ring * 0.65;
+  const sizes: LineSizes = lineSizes(height, laneWidth);
+  // This row is painted over the one above: clear the largest inner hole (head light / open hole) while staying inside the ring.
+  const belowHole: number = (sizes.light + sizes.ring) / 2;
   const x = (lane: number): number => laneCenterX(lane, laneWidth);
   const comesIn: ReadonlySet<number> = opened(above);
   const goesOut: ReadonlySet<number> = closed(below);

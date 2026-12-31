@@ -23,11 +23,9 @@ const NAMES = 4;
 const REST = 150;
 const NOBODY: Day["people"] = [];
 /** By level, see `levelOf`. */
-const BRIGHTNESS = [0, 0.45, 0.62, 0.8, 1] as const;
+const BRIGHTNESS = [0, 0.68, 0.79, 0.9, 1] as const;
 
 const square = (slot: number, row: number): string => `M${slot * 8} ${row * 8}h6v6h-6z`;
-/** Around a square, on whole pixels. */
-const ring = (slot: number, row: number): string => `M${slot * 8 - 0.5} ${row * 8 - 0.5}h7v7h-7z`;
 
 const count = (commits: number): string => `${commits === 0 ? "no" : commits.toLocaleString("en")} ${commits === 1 ? "commit" : "commits"}`;
 
@@ -190,15 +188,14 @@ function Squares({ meter, colours, back, at }: { meter: Meter; colours: Readonly
     return { dark: none, unread: unknown, lit: [...paths] };
   }, [meter, colours, back]);
   return (
-    <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0 overflow-visible">
+    <svg aria-hidden width={COLUMNS * 8 - 2} height={ROWS * 8 - 2} shapeRendering="crispEdges" className="block shrink-0">
       <path d={dark} fill="var(--rg-screen-off)" />
       <path d={unread} fill="var(--rg-screen-off)" fillOpacity={0.5} />
       {lit.map(([key, { fill, opacity, d }]) => (
         <path key={key} d={d} fill={fill} fillOpacity={opacity} />
       ))}
-      {/* Orange means now. */}
-      {back === 0 && <path d={ring(COLUMNS - 1, meter.today.getDay())} fill="none" stroke="var(--rg-screen-now)" />}
-      {at !== null && daysAt(meter, at.slot, at.row, back) >= 0 && <path d={ring(at.slot, at.row)} fill="none" stroke="var(--rg-screen-strong)" />}
+      {/* The square that is pointed at keeps its colour, only lighter, or darker where it is white. */}
+      {at !== null && daysAt(meter, at.slot, at.row, back) >= 0 && <path d={square(at.slot, at.row)} fill={(dayOf(meter, daysAt(meter, at.slot, at.row, back))?.people.length ?? 0) > 2 ? "var(--rg-screen)" : "var(--rg-screen-strong)"} fillOpacity={0.35} />}
     </svg>
   );
 }

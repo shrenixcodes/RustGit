@@ -4,9 +4,12 @@ use std::sync::Arc;
 use rustgit_git_engine::{GitExecutor, RepositoryLocation, StatusSnapshot};
 use tauri::{AppHandle, Emitter, State};
 
+use super::changes::read;
 use crate::state::{AppState, blocking, schedule_commit_graph};
 use rustgit_core::watcher::ChangeSink;
-use rustgit_core::{CommandError, CommandResult, Database, RepositoryChanged, RepositoryEntry};
+use rustgit_core::{
+    CommandError, CommandResult, Database, RepositoryChanged, RepositoryEntry, RepositoryWatchers,
+};
 
 const DEFAULT_INITIAL_BRANCH: &str = "main";
 
@@ -92,6 +95,7 @@ pub async fn set_repository_pinned(
 pub async fn remove_repository(state: State<'_, AppState>, id: i64) -> CommandResult<()> {
     let database: Arc<Database> = Arc::clone(&state.database);
     blocking(move || Ok(database.remove_repository(id)?)).await?;
+    state.operations.cancel_for_repository(id);
     state.locks.forget(id);
     state.watchers.unwatch(id);
     Ok(())
@@ -102,17 +106,7 @@ pub async fn repository_status(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<StatusSnapshot> {
-    let _guard = state.locks.read(id).await;
-    let git: GitExecutor = state.git.clone();
-    let database: Arc<Database> = Arc::clone(&state.database);
-    blocking(move || {
-        let entry: RepositoryEntry = database.get_repository(id)?;
-        Ok(rustgit_git_engine::read_status(
-            &git,
-            Path::new(&entry.path),
-        )?)
-    })
-    .await
+    read(&state, id, rustgit_git_engine::read_status).await
 }
 
 pub(crate) fn register(
@@ -138,20 +132,26 @@ pub async fn watch_repository(
 ) -> CommandResult<()> {
     let git: GitExecutor = state.git.clone();
     let database: Arc<Database> = Arc::clone(&state.database);
-    let location: RepositoryLocation = blocking(move || {
-        let entry: RepositoryEntry = database.get_repository(id)?;
-        Ok(rustgit_git_engine::discover(&git, Path::new(&entry.path))?)
-    })
-    .await?;
+    let watchers: Arc<RepositoryWatchers> = Arc::clone(&state.watchers);
     let sink: ChangeSink = Arc::new(move |change: RepositoryChanged| {
         if let Err(error) = app.emit(REPOSITORY_CHANGED_EVENT, change) {
             tracing::warn!(%error, "could not emit repository-changed");
         }
     });
-    state
-        .watchers
-        .watch(&state.git, id, &location, sink)
-        .map_err(|error| CommandError::internal(error.to_string()))
+    blocking(move || {
+        let entry: RepositoryEntry = database.get_repository(id)?;
+        let location: RepositoryLocation =
+            rustgit_git_engine::discover(&git, Path::new(&entry.path))?;
+        watchers
+            .watch(&git, id, &location, sink)
+            .map_err(|error| CommandError::internal(error.to_string()))?;
+        // Re-check after installing the watch so a concurrent remove never leaves a leaked watcher.
+        if database.get_repository(id).is_err() {
+            watchers.unwatch(id);
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

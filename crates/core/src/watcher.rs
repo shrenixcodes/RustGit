@@ -14,6 +14,7 @@
 //! refs are watched separately so linked worktrees work. Events are
 //! debounced: 300 ms after the last event, at most 2 s after the first.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -24,6 +25,9 @@ use notify::event::EventKind;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use rustgit_git_engine::{GitExecutor, RepositoryLocation};
 use serde::Serialize;
+
+use crate::locks::lock_unpoisoned;
+use crate::strip_verbatim_prefix;
 
 pub const QUIET_PERIOD: Duration = Duration::from_millis(300);
 pub const MAX_DELAY: Duration = Duration::from_secs(2);
@@ -69,8 +73,6 @@ pub type ChangeSink = Arc<dyn Fn(RepositoryChanged) + Send + Sync>;
 pub enum WatchError {
     #[error("could not watch the repository: {0}")]
     Notify(#[from] notify::Error),
-    #[error("could not read the repository directory: {0}")]
-    Io(#[from] std::io::Error),
 }
 
 /// Paths that decide which scope an event belongs to.
@@ -83,6 +85,60 @@ struct Layout {
 
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Normalizes slashes, strips Windows verbatim prefixes, and trims trailing slashes
+/// (keeping `"/"` for the Unix root).
+fn normalize_slash_path(path: &Path) -> String {
+    let normalized: String = strip_verbatim_prefix(&path.to_string_lossy()).replace('\\', "/");
+    let trimmed: &str = normalized.trim_end_matches('/');
+    if trimmed.is_empty() && !normalized.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Returns `path` relative to `base` using slash-normalized, verbatim-stripped
+/// paths (ASCII case-insensitive on Windows).
+fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
+    let path_norm: String = normalize_slash_path(path);
+    let base_norm: String = normalize_slash_path(base);
+    let (path_cmp, base_cmp): (Cow<'_, str>, Cow<'_, str>) = if cfg!(windows) {
+        (
+            Cow::Owned(path_norm.to_ascii_lowercase()),
+            Cow::Owned(base_norm.to_ascii_lowercase()),
+        )
+    } else {
+        (Cow::Borrowed(&path_norm), Cow::Borrowed(&base_norm))
+    };
+    if path_cmp == base_cmp {
+        return Some(PathBuf::new());
+    }
+    let prefix: String = if base_cmp == "/" {
+        "/".to_owned()
+    } else {
+        format!("{base_cmp}/")
+    };
+    if path_cmp.starts_with(&prefix) {
+        let start: usize = if base_norm == "/" {
+            1
+        } else {
+            base_norm.len() + 1
+        };
+        Some(PathBuf::from(&path_norm[start..]))
+    } else {
+        None
+    }
+}
+
+fn is_path_not_found(error: &notify::Error, path: &Path) -> bool {
+    !path.exists()
+        || matches!(&error.kind, notify::ErrorKind::PathNotFound)
+        || matches!(
+            &error.kind,
+            notify::ErrorKind::Io(io_error) if io_error.kind() == std::io::ErrorKind::NotFound
+        )
 }
 
 impl Layout {
@@ -98,8 +154,10 @@ impl Layout {
     /// carry the canonical prefix that was watched, so the filesystem is only
     /// asked to canonicalize a directory that could be the root by name.
     fn is_root(&self, directory: &Path) -> bool {
-        directory == self.root
-            || (directory.file_name() == self.root.file_name() && canonical(directory) == self.root)
+        relative_to(directory, &self.root).is_some_and(|rel| rel.as_os_str().is_empty())
+            || (directory.file_name() == self.root.file_name()
+                && relative_to(&canonical(directory), &self.root)
+                    .is_some_and(|rel| rel.as_os_str().is_empty()))
     }
 
     /// Scope for a changed path, or `None` for paths that never matter
@@ -109,7 +167,7 @@ impl Layout {
             .extension()
             .is_some_and(|extension| extension == "lock");
         for git_dir in [&self.git_dir, &self.common_dir] {
-            if let Ok(relative) = path.strip_prefix(git_dir) {
+            if let Some(relative) = relative_to(path, git_dir) {
                 if is_lock {
                     return None;
                 }
@@ -129,7 +187,7 @@ impl Layout {
                 };
             }
         }
-        if path.starts_with(&self.root) {
+        if relative_to(path, &self.root).is_some() {
             return Some(ChangeScope::Worktree);
         }
         None
@@ -150,7 +208,14 @@ fn watch_non_ignored_tree(
     while !queue.is_empty() {
         let mut children: Vec<(PathBuf, PathBuf)> = Vec::new();
         while let Some(dir) = queue.pop_front() {
-            watcher.watch(&dir, RecursiveMode::NonRecursive)?;
+            if let Err(error) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+                // Subdirectories can disappear between read_dir and watch.
+                if dir != start && is_path_not_found(&error, &dir) {
+                    tracing::debug!(path = %dir.display(), %error, "skipping vanished directory");
+                    continue;
+                }
+                return Err(error.into());
+            }
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -165,8 +230,7 @@ fn watch_non_ignored_tree(
                     continue;
                 }
                 let child_path: PathBuf = entry.path();
-                if let Ok(rel) = child_path.strip_prefix(root) {
-                    let rel: PathBuf = rel.to_path_buf();
+                if let Some(rel) = relative_to(&child_path, root) {
                     children.push((child_path, rel));
                 }
             }
@@ -223,11 +287,11 @@ impl IgnoreCache {
             self.clear();
             return false;
         }
-        let Ok(relative) = path.strip_prefix(root) else {
+        let Some(relative) = relative_to(path, root) else {
             return false;
         };
         let target: &Path = if path.is_dir() {
-            relative
+            relative.as_path()
         } else {
             match relative.parent() {
                 Some(parent) => parent,
@@ -290,10 +354,18 @@ struct WatchedRepository {
     _watcher: Arc<Mutex<RecommendedWatcher>>,
 }
 
+#[derive(Default)]
+struct WatcherState {
+    next_gen: u64,
+    desired: HashMap<i64, u64>,
+    watched: Vec<(i64, WatchedRepository)>,
+    shutdown: bool,
+}
+
 /// Watches up to [`MAX_WATCHED`] repositories; the oldest is dropped first.
 #[derive(Default)]
 pub struct RepositoryWatchers {
-    watched: Mutex<Vec<(i64, WatchedRepository)>>,
+    state: Mutex<WatcherState>,
 }
 
 impl RepositoryWatchers {
@@ -304,7 +376,28 @@ impl RepositoryWatchers {
         location: &RepositoryLocation,
         sink: ChangeSink,
     ) -> Result<(), WatchError> {
-        self.unwatch(repository_id);
+        let (generation, previous) = {
+            let mut state = lock_unpoisoned(&self.state);
+            if state.shutdown {
+                return Ok(());
+            }
+            let generation: u64 = state.next_gen;
+            state.next_gen = state.next_gen.wrapping_add(1);
+            state.desired.insert(repository_id, generation);
+            let mut previous: Vec<WatchedRepository> = Vec::new();
+            let mut idx: usize = 0;
+            while idx < state.watched.len() {
+                if state.watched[idx].0 == repository_id {
+                    previous.push(state.watched.remove(idx).1);
+                } else {
+                    idx += 1;
+                }
+            }
+            (generation, previous)
+        };
+        // Drop replaced watchers outside the lock so OS teardown never stalls other callers.
+        drop(previous);
+
         let layout: Layout = Layout::new(location);
         let (sender, receiver): (
             Sender<notify::Result<Event>>,
@@ -318,7 +411,7 @@ impl RepositoryWatchers {
             watch_non_ignored_tree(&mut watcher, git, &layout.root, &layout.root)?;
         }
         // A recursive root watch already covers Git directories inside the root.
-        let covered = |path: &Path| RECURSIVE_ROOT && path.starts_with(&layout.root);
+        let covered = |path: &Path| RECURSIVE_ROOT && relative_to(path, &layout.root).is_some();
         if !covered(&layout.git_dir) {
             watcher.watch(&layout.git_dir, RecursiveMode::NonRecursive)?;
         }
@@ -331,36 +424,69 @@ impl RepositoryWatchers {
         }
 
         let watcher: Arc<Mutex<RecommendedWatcher>> = Arc::new(Mutex::new(watcher));
-        spawn_debouncer(
-            repository_id,
-            layout,
-            receiver,
-            sink,
-            Arc::downgrade(&watcher),
-            git.clone(),
-        );
-        let mut watched = self
-            .watched
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if watched.len() >= MAX_WATCHED {
-            watched.remove(0);
+        let weak_watcher: Weak<Mutex<RecommendedWatcher>> = Arc::downgrade(&watcher);
+        let (installed, evicted) = {
+            let mut state = lock_unpoisoned(&self.state);
+            if state.shutdown || state.desired.get(&repository_id) != Some(&generation) {
+                (false, vec![WatchedRepository { _watcher: watcher }])
+            } else {
+                let mut evicted: Vec<WatchedRepository> = Vec::new();
+                if state.watched.len() >= MAX_WATCHED {
+                    evicted.push(state.watched.remove(0).1);
+                }
+                state
+                    .watched
+                    .push((repository_id, WatchedRepository { _watcher: watcher }));
+                (true, evicted)
+            }
+        };
+        drop(evicted);
+        if installed {
+            spawn_debouncer(
+                repository_id,
+                layout,
+                receiver,
+                sink,
+                weak_watcher,
+                git.clone(),
+            );
         }
-        watched.push((repository_id, WatchedRepository { _watcher: watcher }));
         Ok(())
     }
 
     pub fn unwatch(&self, repository_id: i64) {
-        if let Ok(mut watched) = self.watched.lock() {
-            watched.retain(|(id, _)| *id != repository_id);
-        }
+        let removed: Vec<WatchedRepository> = {
+            let mut state = lock_unpoisoned(&self.state);
+            state.desired.remove(&repository_id);
+            let mut removed: Vec<WatchedRepository> = Vec::new();
+            let mut idx: usize = 0;
+            while idx < state.watched.len() {
+                if state.watched[idx].0 == repository_id {
+                    removed.push(state.watched.remove(idx).1);
+                } else {
+                    idx += 1;
+                }
+            }
+            removed
+        };
+        drop(removed);
     }
 
+    /// Stops all active watchers and rejects future watches during shutdown.
+    pub fn unwatch_all(&self) {
+        let removed: Vec<(i64, WatchedRepository)> = {
+            let mut state = lock_unpoisoned(&self.state);
+            state.shutdown = true;
+            state.desired.clear();
+            std::mem::take(&mut state.watched)
+        };
+        drop(removed);
+    }
+
+    /// True while `repository_id` has an active filesystem watcher.
     pub fn is_watching(&self, repository_id: i64) -> bool {
-        self.watched
-            .lock()
-            .map(|watched| watched.iter().any(|(id, _)| *id == repository_id))
-            .unwrap_or(false)
+        let state = lock_unpoisoned(&self.state);
+        state.watched.iter().any(|(id, _)| *id == repository_id)
     }
 }
 
@@ -374,20 +500,44 @@ fn watch_new_directory(
     path: &Path,
 ) {
     if path.file_name().is_some_and(|name| name == ".git")
-        || path.strip_prefix(&layout.root).is_err()
+        || relative_to(path, &layout.root).is_none()
         || ignore_cache.in_ignored_directory(git, &layout.root, path)
     {
         return;
     }
     if let Some(watcher) = watcher.upgrade() {
-        let result: Result<(), WatchError> = watcher
-            .lock()
-            .map_err(|_| WatchError::Notify(notify::Error::generic("watcher lock poisoned")))
-            .and_then(|mut watcher| watch_non_ignored_tree(&mut watcher, git, &layout.root, path));
-        if let Err(error) = result {
+        let mut guard = lock_unpoisoned(&watcher);
+        if let Err(error) = watch_non_ignored_tree(&mut guard, git, &layout.root, path) {
             tracing::warn!(%error, path = %path.display(), "could not watch new directory");
         }
     }
+}
+
+fn flush_pending(
+    sink: &ChangeSink,
+    repository_id: i64,
+    pending: &mut BTreeSet<ChangeScope>,
+    worktree_paths: &mut BTreeSet<String>,
+    paths_overflow: &mut bool,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let paths: Option<Vec<String>> = if pending.contains(&ChangeScope::Worktree)
+        && !*paths_overflow
+        && !worktree_paths.is_empty()
+    {
+        Some(std::mem::take(worktree_paths).into_iter().collect())
+    } else {
+        worktree_paths.clear();
+        None
+    };
+    *paths_overflow = false;
+    sink(RepositoryChanged {
+        repository_id,
+        scopes: std::mem::take(pending).into_iter().collect(),
+        worktree_paths: paths,
+    });
 }
 
 fn spawn_debouncer(
@@ -432,22 +582,24 @@ fn spawn_debouncer(
                                 ) {
                                     continue;
                                 } else if !paths_overflow
-                                    && let Ok(rel) = path.strip_prefix(&layout.root)
+                                    && let Some(rel) = relative_to(path, &layout.root)
                                     && !rel.as_os_str().is_empty()
                                 {
-                                    if worktree_paths.len() >= MAX_EVENT_PATHS {
-                                        paths_overflow = true;
-                                        worktree_paths.clear();
-                                    } else {
-                                        worktree_paths
-                                            .insert(rel.to_string_lossy().replace('\\', "/"));
+                                    let rel_key: String = rel.to_string_lossy().replace('\\', "/");
+                                    if !worktree_paths.contains(&rel_key) {
+                                        if worktree_paths.len() >= MAX_EVENT_PATHS {
+                                            paths_overflow = true;
+                                            worktree_paths.clear();
+                                        } else {
+                                            worktree_paths.insert(rel_key);
+                                        }
                                     }
                                 }
                             }
                             pending.insert(scope);
                         }
                         if !RECURSIVE_ROOT
-                            && path.starts_with(&layout.root)
+                            && relative_to(path, &layout.root).is_some()
                             && !layout.is_root(path)
                             && path.is_dir()
                             && !matches!(event.kind, EventKind::Remove(_))
@@ -456,8 +608,19 @@ fn spawn_debouncer(
                         }
                     }
                     if !pending.is_empty() {
-                        first.get_or_insert_with(Instant::now);
+                        let started = *first.get_or_insert_with(Instant::now);
                         last = Instant::now();
+                        // Flush immediately once MAX_DELAY elapses so continuous bursts cannot starve delivery.
+                        if started.elapsed() >= MAX_DELAY {
+                            flush_pending(
+                                &sink,
+                                repository_id,
+                                &mut pending,
+                                &mut worktree_paths,
+                                &mut paths_overflow,
+                            );
+                            first = None;
+                        }
                     }
                 }
                 Ok(Err(error)) => {
@@ -466,27 +629,27 @@ fn spawn_debouncer(
                     pending.extend(ALL_SCOPES);
                     paths_overflow = true;
                     worktree_paths.clear();
-                    first.get_or_insert_with(Instant::now);
+                    let started = *first.get_or_insert_with(Instant::now);
                     last = Instant::now();
+                    if started.elapsed() >= MAX_DELAY {
+                        flush_pending(
+                            &sink,
+                            repository_id,
+                            &mut pending,
+                            &mut worktree_paths,
+                            &mut paths_overflow,
+                        );
+                        first = None;
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if !pending.is_empty() {
-                        let paths: Option<Vec<String>> = if pending.contains(&ChangeScope::Worktree)
-                            && !paths_overflow
-                            && !worktree_paths.is_empty()
-                        {
-                            Some(std::mem::take(&mut worktree_paths).into_iter().collect())
-                        } else {
-                            worktree_paths.clear();
-                            None
-                        };
-                        paths_overflow = false;
-                        sink(RepositoryChanged {
-                            repository_id,
-                            scopes: std::mem::take(&mut pending).into_iter().collect(),
-                            worktree_paths: paths,
-                        });
-                    }
+                    flush_pending(
+                        &sink,
+                        repository_id,
+                        &mut pending,
+                        &mut worktree_paths,
+                        &mut paths_overflow,
+                    );
                     first = None;
                 }
                 Err(RecvTimeoutError::Disconnected) => break,

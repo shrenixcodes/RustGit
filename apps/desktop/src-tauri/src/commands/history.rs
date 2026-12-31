@@ -1,17 +1,47 @@
 //! History, references, branch operations, integrations and conflicts (C-2).
 
+use std::path::Path;
+
 use rustgit_core::CommandResult;
 use rustgit_git_engine::history::LogSearch;
 use rustgit_git_engine::integrate::MergeStrategy;
 use rustgit_git_engine::refs::CheckoutMode;
 use rustgit_git_engine::{
     CommitDetails, Comparison, ConflictResolution, ConflictVersions, DEFAULT_CONTEXT_LINES,
-    FileDiff, IntegrationResult, LogPage, LogQuery, RefList, StatusSnapshot,
+    FileDiff, GitExecutor, GitResult, IntegrationOutcome, IntegrationResult, LogPage, LogQuery,
+    RefList, StatusSnapshot,
 };
 use tauri::{AppHandle, State};
 
 use super::changes::{mutate, read, write};
 use crate::state::{AppState, schedule_commit_graph};
+
+async fn mutate_refs<F>(state: &AppState, id: i64, operation: F) -> CommandResult<RefList>
+where
+    F: FnOnce(&GitExecutor, &Path) -> GitResult<()> + Send + 'static,
+{
+    write(state, id, move |git, root| {
+        operation(git, root)?;
+        rustgit_git_engine::list_refs(git, root)
+    })
+    .await
+}
+
+async fn integrate<F>(
+    app: &AppHandle,
+    state: &AppState,
+    id: i64,
+    operation: F,
+) -> CommandResult<IntegrationResult>
+where
+    F: FnOnce(&GitExecutor, &Path) -> GitResult<IntegrationResult> + Send + 'static,
+{
+    let result: IntegrationResult = write(state, id, operation).await?;
+    if result.outcome != IntegrationOutcome::Conflicts {
+        schedule_commit_graph(app, id);
+    }
+    Ok(result)
+}
 
 #[tauri::command]
 #[expect(
@@ -135,9 +165,8 @@ pub async fn create_branch(
     start_point: Option<String>,
     checkout: bool,
 ) -> CommandResult<RefList> {
-    write(&state, id, move |git, root| {
-        rustgit_git_engine::create_branch(git, root, &name, start_point.as_deref(), checkout)?;
-        rustgit_git_engine::list_refs(git, root)
+    mutate_refs(&state, id, move |git, root| {
+        rustgit_git_engine::create_branch(git, root, &name, start_point.as_deref(), checkout)
     })
     .await
 }
@@ -162,9 +191,8 @@ pub async fn rename_branch(
     from: String,
     to: String,
 ) -> CommandResult<RefList> {
-    write(&state, id, move |git, root| {
-        rustgit_git_engine::rename_branch(git, root, &from, &to)?;
-        rustgit_git_engine::list_refs(git, root)
+    mutate_refs(&state, id, move |git, root| {
+        rustgit_git_engine::rename_branch(git, root, &from, &to)
     })
     .await
 }
@@ -177,9 +205,8 @@ pub async fn delete_branch(
     name: String,
     force: bool,
 ) -> CommandResult<RefList> {
-    write(&state, id, move |git, root| {
-        rustgit_git_engine::delete_branch(git, root, &name, force)?;
-        rustgit_git_engine::list_refs(git, root)
+    mutate_refs(&state, id, move |git, root| {
+        rustgit_git_engine::delete_branch(git, root, &name, force)
     })
     .await
 }
@@ -191,9 +218,8 @@ pub async fn set_upstream(
     branch: String,
     upstream: Option<String>,
 ) -> CommandResult<RefList> {
-    write(&state, id, move |git, root| {
-        rustgit_git_engine::set_upstream(git, root, &branch, upstream.as_deref())?;
-        rustgit_git_engine::list_refs(git, root)
+    mutate_refs(&state, id, move |git, root| {
+        rustgit_git_engine::set_upstream(git, root, &branch, upstream.as_deref())
     })
     .await
 }
@@ -206,14 +232,10 @@ pub async fn merge_branch(
     source: String,
     strategy: MergeStrategy,
 ) -> CommandResult<IntegrationResult> {
-    let result: IntegrationResult = write(&state, id, move |git, root| {
+    integrate(&app, &state, id, move |git, root| {
         rustgit_git_engine::merge_branch(git, root, &source, strategy)
     })
-    .await?;
-    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
-        schedule_commit_graph(&app, id);
-    }
-    Ok(result)
+    .await
 }
 
 #[tauri::command]
@@ -223,14 +245,10 @@ pub async fn rebase_branch(
     id: i64,
     onto: String,
 ) -> CommandResult<IntegrationResult> {
-    let result: IntegrationResult = write(&state, id, move |git, root| {
+    integrate(&app, &state, id, move |git, root| {
         rustgit_git_engine::rebase_branch(git, root, &onto)
     })
-    .await?;
-    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
-        schedule_commit_graph(&app, id);
-    }
-    Ok(result)
+    .await
 }
 
 #[tauri::command]
@@ -240,14 +258,10 @@ pub async fn cherry_pick(
     id: i64,
     oids: Vec<String>,
 ) -> CommandResult<IntegrationResult> {
-    let result: IntegrationResult = write(&state, id, move |git, root| {
+    integrate(&app, &state, id, move |git, root| {
         rustgit_git_engine::cherry_pick(git, root, &oids)
     })
-    .await?;
-    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
-        schedule_commit_graph(&app, id);
-    }
-    Ok(result)
+    .await
 }
 
 #[tauri::command]
@@ -257,14 +271,10 @@ pub async fn revert_commit(
     id: i64,
     oid: String,
 ) -> CommandResult<IntegrationResult> {
-    let result: IntegrationResult = write(&state, id, move |git, root| {
+    integrate(&app, &state, id, move |git, root| {
         rustgit_git_engine::revert_commit(git, root, &oid)
     })
-    .await?;
-    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
-        schedule_commit_graph(&app, id);
-    }
-    Ok(result)
+    .await
 }
 
 #[tauri::command]
@@ -273,20 +283,16 @@ pub async fn continue_operation(
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<IntegrationResult> {
-    let result: IntegrationResult =
-        write(&state, id, rustgit_git_engine::continue_operation).await?;
-    if result.outcome != rustgit_git_engine::IntegrationOutcome::Conflicts {
-        schedule_commit_graph(&app, id);
-    }
-    Ok(result)
+    integrate(&app, &state, id, rustgit_git_engine::continue_operation).await
 }
 
 #[tauri::command]
 pub async fn skip_operation(
+    app: AppHandle,
     state: State<'_, AppState>,
     id: i64,
 ) -> CommandResult<IntegrationResult> {
-    write(&state, id, rustgit_git_engine::skip_operation).await
+    integrate(&app, &state, id, rustgit_git_engine::skip_operation).await
 }
 
 #[tauri::command]

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustgit_git_engine::GitExecutor;
@@ -9,8 +9,8 @@ use tauri::{AppHandle, Manager};
 use crate::commands::github::GithubState;
 
 use rustgit_core::{
-    CommandError, CommandResult, Database, OperationRegistry, PendingPrompts, RepositoryLocks,
-    RepositoryWatchers,
+    AskpassBroker, CommandError, CommandResult, Database, OperationRegistry, PendingPrompts,
+    RepositoryLocks, RepositoryWatchers,
 };
 
 /// Shared application state managed by Tauri.
@@ -19,11 +19,13 @@ pub struct AppState {
     pub database: Arc<Database>,
     pub locks: RepositoryLocks,
     pub operations: OperationRegistry,
-    pub watchers: RepositoryWatchers,
+    pub watchers: Arc<RepositoryWatchers>,
     pub prompts: Arc<PendingPrompts>,
     pub github: Arc<GithubState>,
+    askpass: Mutex<Option<AskpassBroker>>,
+    pub shutting_down: AtomicBool,
     pub update_installing: AtomicBool,
-    pub commit_graph_in_flight: Mutex<HashSet<i64>>,
+    pub commit_graph_in_flight: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl AppState {
@@ -38,18 +40,54 @@ impl AppState {
             database: Arc::new(database),
             locks: RepositoryLocks::default(),
             operations: OperationRegistry::default(),
-            watchers: RepositoryWatchers::default(),
+            watchers: Arc::new(RepositoryWatchers::default()),
             prompts,
             github,
+            askpass: Mutex::new(None),
+            shutting_down: AtomicBool::new(false),
             update_installing: AtomicBool::new(false),
-            commit_graph_in_flight: Mutex::new(HashSet::new()),
+            commit_graph_in_flight: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    pub fn set_askpass_broker(&self, broker: AskpassBroker) {
+        *self
+            .askpass
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(broker);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Idempotently cancels background prompts, sign-ins, operations, and
+    /// watchers so closing the window never leaves a hanging process behind.
+    pub fn shutdown(&self) {
+        if self.shutting_down.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.prompts.cancel_all();
+        if let Some(broker) = self
+            .askpass
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            broker.shutdown();
+        }
+        self.github.cancel_all();
+        self.operations.cancel_all();
+        self.watchers.unwatch_all();
     }
 }
 
 /// Schedules a deduplicated background `git commit-graph write` for `id`.
 pub fn schedule_commit_graph(app: &AppHandle, id: i64) {
     let state = app.state::<AppState>();
+    if state.is_shutting_down() {
+        return;
+    }
     let inserted: bool = state
         .commit_graph_in_flight
         .lock()
@@ -58,27 +96,31 @@ pub fn schedule_commit_graph(app: &AppHandle, id: i64) {
     if !inserted {
         return;
     }
+    let in_flight: Arc<Mutex<HashSet<i64>>> = Arc::clone(&state.commit_graph_in_flight);
     let handle: AppHandle = app.clone();
     tauri::async_runtime::spawn(async move {
         struct InFlightGuard {
-            app: AppHandle,
+            in_flight: Arc<Mutex<HashSet<i64>>>,
             id: i64,
         }
         impl Drop for InFlightGuard {
             fn drop(&mut self) {
-                let state = self.app.state::<AppState>();
-                if let Ok(mut set) = state.commit_graph_in_flight.lock() {
-                    set.remove(&self.id);
-                }
+                let mut set = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                set.remove(&self.id);
             }
         }
-        let _guard = InFlightGuard {
-            app: handle.clone(),
-            id,
+        let _guard = InFlightGuard { in_flight, id };
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
         };
-        let state = handle.state::<AppState>();
         // Git guards this file by itself. A lock here would hold up the next commit.
         state.locks.settled(id).await;
+        if state.is_shutting_down() {
+            return;
+        }
         let git: GitExecutor = state.git.clone();
         let database: Arc<Database> = Arc::clone(&state.database);
         let result = blocking(move || {

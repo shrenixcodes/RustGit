@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustgit_core::askpass::{self, PromptHandler, is_secret_prompt};
-use rustgit_core::github::{KeychainStore, TokenStore, answer_for_prompt};
+use rustgit_core::github::{KeychainStore, TokenStore, answer_for_prompt, host_is_github};
 use rustgit_core::{AskpassBroker, CredentialRequest, Database, PendingPrompts, ThemePreference};
 use rustgit_git_engine::GitExecutor;
 use rustgit_git_engine::redact::redact_credentials;
 use tauri::window::Color;
-use tauri::{Emitter, Manager, Theme};
+use tauri::{Emitter, Manager, RunEvent, Theme, WindowEvent};
 use tracing_subscriber::EnvFilter;
 
 use crate::commands::github::GithubState;
@@ -66,19 +66,20 @@ pub fn run() {
             std::thread::spawn(|| {
                 rustgit_core::cleanup_old_installers();
             });
-            let git: GitExecutor = match start_credential_broker(app.handle(), &prompts, &store) {
-                Ok(environment) => git.with_env(environment),
-                Err(error) => {
-                    tracing::warn!(%error, "credential prompts are unavailable");
-                    git
-                }
-            };
-            app.manage(AppState::new(
-                git,
-                database,
-                prompts,
-                Arc::new(GithubState::new(store)),
-            ));
+            let (git, askpass_broker): (GitExecutor, Option<AskpassBroker>) =
+                match start_credential_broker(app.handle(), &prompts, &store) {
+                    Ok((environment, broker)) => (git.with_env(environment), Some(broker)),
+                    Err(error) => {
+                        tracing::warn!(%error, "credential prompts are unavailable");
+                        (git, None)
+                    }
+                };
+            let state: AppState =
+                AppState::new(git, database, prompts, Arc::new(GithubState::new(store)));
+            if let Some(broker) = askpass_broker {
+                state.set_askpass_broker(broker);
+            }
+            app.manage(state);
             if let Some(window_config) = app.config().app.windows.first().cloned() {
                 #[allow(unused_mut)]
                 let mut builder =
@@ -104,6 +105,14 @@ pub fn run() {
                 window.show()?;
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed)
+                && window.label() == "main"
+                && let Some(state) = window.app_handle().try_state::<AppState>()
+            {
+                state.shutdown();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::git_info,
@@ -185,8 +194,15 @@ pub fn run() {
             commands::repositories::watch_repository,
             commands::repositories::unwatch_repository,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run the RustGit application");
+        .build(tauri::generate_context!())
+        .expect("failed to build the RustGit application")
+        .run(|app, event| {
+            if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit)
+                && let Some(state) = app.try_state::<AppState>()
+            {
+                state.shutdown();
+            }
+        });
 }
 
 /// Resolves `git` against absolute `PATH` entries, with fallback checks for
@@ -210,28 +226,25 @@ fn resolve_git() -> PathBuf {
     }
 
     if cfg!(windows) {
-        let mut candidates = Vec::new();
-        if let Some(pf) = std::env::var_os("ProgramFiles") {
-            let p = PathBuf::from(pf);
-            candidates.push(p.join("Git").join("cmd").join("git.exe"));
-            candidates.push(p.join("Git").join("bin").join("git.exe"));
-        }
-        if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
-            let p = PathBuf::from(pf86);
-            candidates.push(p.join("Git").join("cmd").join("git.exe"));
-            candidates.push(p.join("Git").join("bin").join("git.exe"));
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let bases = [
+            std::env::var_os("ProgramFiles").map(PathBuf::from),
+            std::env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+            std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs")),
+        ];
+        for base in bases.into_iter().flatten() {
+            for subdir in ["cmd", "bin"] {
+                candidates.push(base.join("Git").join(subdir).join("git.exe"));
+            }
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let p = PathBuf::from(local);
-            candidates.push(p.join("Programs").join("Git").join("cmd").join("git.exe"));
-            candidates.push(p.join("Programs").join("Git").join("bin").join("git.exe"));
             // GitHub Desktop's bundled Git
-            let gh_desktop = p.join("GitHubDesktop");
+            let gh_desktop: PathBuf = PathBuf::from(local).join("GitHubDesktop");
             if gh_desktop.is_dir()
                 && let Ok(entries) = std::fs::read_dir(&gh_desktop)
             {
                 for entry in entries.flatten() {
-                    let path = entry.path();
+                    let path: PathBuf = entry.path();
                     if path.is_dir()
                         && path
                             .file_name()
@@ -249,28 +262,25 @@ fn resolve_git() -> PathBuf {
                 }
             }
         }
-        for candidate in candidates {
-            if candidate.is_file() {
-                return candidate;
-            }
+        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+            return found;
         }
-    } else if cfg!(target_os = "macos") {
-        for candidate in [
-            "/usr/local/bin/git",
-            "/opt/homebrew/bin/git",
-            "/usr/bin/git",
-        ] {
-            let p = PathBuf::from(candidate);
-            if p.is_file() {
-                return p;
-            }
-        }
-    } else if cfg!(target_os = "linux") {
-        for candidate in ["/usr/bin/git", "/usr/local/bin/git"] {
-            let p = PathBuf::from(candidate);
-            if p.is_file() {
-                return p;
-            }
+    } else {
+        let candidates: &[&str] = if cfg!(target_os = "macos") {
+            &[
+                "/usr/local/bin/git",
+                "/opt/homebrew/bin/git",
+                "/usr/bin/git",
+            ]
+        } else {
+            &["/usr/bin/git", "/usr/local/bin/git"]
+        };
+        if let Some(found) = candidates
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+        {
+            return found;
         }
     }
 
@@ -278,19 +288,30 @@ fn resolve_git() -> PathBuf {
 }
 
 /// Starts the prompt broker and returns the environment that points Git and
-/// ssh at this executable. Each prompt becomes a `credential-requested` event.
+/// ssh at this executable alongside the broker handle for clean shutdown.
 fn start_credential_broker(
     app: &tauri::AppHandle,
     prompts: &Arc<PendingPrompts>,
     store: &Arc<dyn TokenStore>,
-) -> std::io::Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+) -> std::io::Result<(Vec<(std::ffi::OsString, std::ffi::OsString)>, AskpassBroker)> {
     let helper: PathBuf = std::env::current_exe()?;
     let handle: tauri::AppHandle = app.clone();
     let pending: Arc<PendingPrompts> = Arc::clone(prompts);
     let store: Arc<dyn TokenStore> = Arc::clone(store);
     let handler: PromptHandler = Arc::new(move |prompt: &str| {
-        // A signed-in GitHub account answers github.com prompts without asking.
-        if let Ok(Some(token)) = store.load()
+        let is_closing = || {
+            handle
+                .try_state::<AppState>()
+                .is_some_and(|state| state.is_shutting_down())
+                || handle.get_webview_window("main").is_none()
+        };
+        if is_closing() {
+            return None;
+        }
+        // Only touch the credential store (which may probe `gh` or `git credential fill`)
+        // for HTTPS github.com prompts, never for SSH passphrases or other hosts.
+        if host_is_github(prompt)
+            && let Ok(Some(token)) = store.load()
             && let Some(answer) = answer_for_prompt(prompt, &token)
         {
             return Some(answer);
@@ -301,7 +322,11 @@ fn start_credential_broker(
             prompt: redact_credentials(prompt),
             secret: is_secret_prompt(prompt),
         };
-        if handle.emit(CREDENTIAL_EVENT, request).is_err() {
+        if is_closing() || handle.emit(CREDENTIAL_EVENT, request).is_err() {
+            pending.forget(&request_id);
+            return None;
+        }
+        if is_closing() {
             pending.forget(&request_id);
             return None;
         }
@@ -310,7 +335,7 @@ fn start_credential_broker(
         })
     });
     let broker: AskpassBroker = AskpassBroker::start(handler)?;
-    Ok(broker.environment(&helper))
+    Ok((broker.environment(&helper), broker))
 }
 
 #[cfg(all(windows, debug_assertions))]

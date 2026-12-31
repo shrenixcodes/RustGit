@@ -2,6 +2,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Database, DatabaseError, DatabaseResult, unix_now};
+use crate::strip_verbatim_prefix;
 
 /// A repository known to RustGit. Removing an entry never touches the files on disk.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,41 +57,42 @@ impl Database {
     /// Registers a repository root (or returns the existing entry) and marks it opened.
     pub fn upsert_repository(&self, path: &str, name: &str) -> DatabaseResult<RepositoryEntry> {
         let now: i64 = unix_now();
-        let connection = self.lock()?;
-        connection.execute(
-            "INSERT INTO repositories (path, name, added_at, last_opened_at) VALUES (?1, ?2, ?3, ?3) \
-             ON CONFLICT(path) DO UPDATE SET last_opened_at = excluded.last_opened_at",
-            params![path, name, now],
-        )?;
-        connection
+        self.lock()?
             .query_row(
-                &format!("SELECT {COLUMNS} FROM repositories WHERE path = ?1"),
-                params![path],
+                &format!(
+                    "INSERT INTO repositories (path, name, added_at, last_opened_at) \
+                     VALUES (?1, ?2, ?3, ?3) \
+                     ON CONFLICT(path) DO UPDATE SET last_opened_at = excluded.last_opened_at \
+                     RETURNING {COLUMNS}"
+                ),
+                params![path, name, now],
                 from_row,
             )
             .map_err(DatabaseError::from)
     }
 
     pub fn touch_repository(&self, id: i64) -> DatabaseResult<RepositoryEntry> {
-        let changed: usize = self.lock()?.execute(
-            "UPDATE repositories SET last_opened_at = ?2 WHERE id = ?1",
-            params![id, unix_now()],
-        )?;
-        if changed == 0 {
-            return Err(DatabaseError::RepositoryNotFound(id));
-        }
-        self.get_repository(id)
+        self.lock()?
+            .query_row(
+                &format!(
+                    "UPDATE repositories SET last_opened_at = ?2 WHERE id = ?1 RETURNING {COLUMNS}"
+                ),
+                params![id, unix_now()],
+                from_row,
+            )
+            .optional()?
+            .ok_or(DatabaseError::RepositoryNotFound(id))
     }
 
     pub fn set_repository_pinned(&self, id: i64, pinned: bool) -> DatabaseResult<RepositoryEntry> {
-        let changed: usize = self.lock()?.execute(
-            "UPDATE repositories SET pinned = ?2 WHERE id = ?1",
-            params![id, pinned],
-        )?;
-        if changed == 0 {
-            return Err(DatabaseError::RepositoryNotFound(id));
-        }
-        self.get_repository(id)
+        self.lock()?
+            .query_row(
+                &format!("UPDATE repositories SET pinned = ?2 WHERE id = ?1 RETURNING {COLUMNS}"),
+                params![id, pinned],
+                from_row,
+            )
+            .optional()?
+            .ok_or(DatabaseError::RepositoryNotFound(id))
     }
 
     /// Forgets a repository. The working tree on disk is not modified.
@@ -105,20 +107,38 @@ impl Database {
     }
 }
 
+fn normalize_repo_path(path: &str) -> String {
+    let normalized: String = strip_verbatim_prefix(path).replace('\\', "/");
+    let trimmed: &str = normalized.trim_end_matches('/');
+    let result: String = if trimmed.is_empty() && !normalized.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    let bytes: &[u8] = result.as_bytes();
+    let has_drive: bool = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if cfg!(windows) || has_drive {
+        result.to_ascii_lowercase()
+    } else {
+        result
+    }
+}
+
 /// The registered repository whose root is the longest prefix of `path`
-/// (separators normalized), e.g. to attribute a Git command's working
-/// directory to a repository.
+/// (separators, verbatim prefixes, and Windows drive casing normalized),
+/// e.g. to attribute a Git command's working directory to a repository.
 pub fn owning_repository(repositories: &[RepositoryEntry], path: &str) -> Option<i64> {
-    let normalized: String = path.replace('\\', "/");
+    let normalized: String = normalize_repo_path(path);
     repositories
         .iter()
-        .filter(|entry: &&RepositoryEntry| {
-            let root: String = entry.path.replace('\\', "/");
-            normalized == root
-                || normalized.starts_with(&format!("{}/", root.trim_end_matches('/')))
+        .filter_map(|entry: &RepositoryEntry| {
+            let root: String = normalize_repo_path(&entry.path);
+            let matches: bool = normalized == root
+                || normalized.starts_with(&format!("{}/", root.trim_end_matches('/')));
+            matches.then_some((entry.id, root.len()))
         })
-        .max_by_key(|entry: &&RepositoryEntry| entry.path.len())
-        .map(|entry: &RepositoryEntry| entry.id)
+        .max_by_key(|&(_, len)| len)
+        .map(|(id, _)| id)
 }
 
 #[cfg(test)]
@@ -145,6 +165,7 @@ mod tests {
         ];
         assert_eq!(owning_repository(&entries, "D:/code/app"), Some(1));
         assert_eq!(owning_repository(&entries, r"D:\code\app\src"), Some(1));
+        assert_eq!(owning_repository(&entries, r"\\?\d:\CODE\APP\src"), Some(1));
         assert_eq!(
             owning_repository(&entries, "D:/code/app/vendor/lib/x"),
             Some(2)

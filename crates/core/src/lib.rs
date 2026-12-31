@@ -24,3 +24,18 @@ pub use updater::{
     cleanup_old_installers,
 };
 pub use watcher::{ChangeScope, RepositoryChanged, RepositoryWatchers, WatchError};
+
+/// Windows process creation flag that suppresses spawning a console window.
+#[cfg(windows)]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Strips a Windows verbatim prefix (`\\?\` or `\\?\UNC\`) while preserving case.
+pub(crate) fn strip_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}

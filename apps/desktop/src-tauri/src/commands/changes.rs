@@ -247,17 +247,12 @@ pub async fn create_commit(
     message: String,
     amend: bool,
 ) -> CommandResult<CommitResult> {
-    let _guard = state.locks.write(id).await;
-    let git: GitExecutor = state.git.clone();
-    let database: Arc<Database> = Arc::clone(&state.database);
-    let result: CommitResult = blocking(move || {
-        let root: PathBuf = repository_root(&database, id)?;
-        let created: CreatedCommit =
-            rustgit_git_engine::create_commit(&git, &root, &message, amend)?;
+    let result: CommitResult = write(&state, id, move |git, root| {
+        let created: CreatedCommit = rustgit_git_engine::create_commit(git, root, &message, amend)?;
         Ok(CommitResult {
             oid: created.oid,
             summary: created.summary,
-            status: rustgit_git_engine::read_status(&git, &root)?,
+            status: rustgit_git_engine::read_status(git, root)?,
         })
     })
     .await?;

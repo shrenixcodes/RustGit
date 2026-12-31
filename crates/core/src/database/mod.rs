@@ -7,6 +7,7 @@ mod settings;
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use rusqlite::Connection;
 
@@ -15,6 +16,7 @@ pub use settings::{Settings, ThemePreference};
 
 /// Ordered schema migrations. The index + 1 is stored in `PRAGMA user_version`.
 const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_initial.sql")];
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum DatabaseError {
@@ -46,6 +48,7 @@ impl Database {
             std::fs::create_dir_all(parent)?;
         }
         let connection: Connection = Connection::open(path)?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "temp_store", "MEMORY")?;
@@ -75,7 +78,7 @@ impl Database {
 fn migrate(connection: &mut Connection) -> DatabaseResult<()> {
     let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported: i64 = i64::try_from(MIGRATIONS.len()).unwrap_or(i64::MAX);
-    if current > supported {
+    if current < 0 || current > supported {
         return Err(DatabaseError::UnsupportedSchema {
             found: current,
             supported,
@@ -134,6 +137,21 @@ mod tests {
         assert!(matches!(
             Database::open(file.path()),
             Err(DatabaseError::UnsupportedSchema { found: 99, .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_negative_schema_version() {
+        let file: tempfile::NamedTempFile = tempfile::NamedTempFile::new().expect("temp file");
+        {
+            let connection: Connection = Connection::open(file.path()).expect("open");
+            connection
+                .pragma_update(None, "user_version", -1)
+                .expect("set version");
+        }
+        assert!(matches!(
+            Database::open(file.path()),
+            Err(DatabaseError::UnsupportedSchema { found: -1, .. })
         ));
     }
 }

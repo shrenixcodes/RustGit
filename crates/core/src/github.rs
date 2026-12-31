@@ -8,7 +8,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ pub enum GithubError {
 }
 
 /// What the person must do to finish signing in.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DeviceCode {
     /// Secret handed to GitHub when polling; never sent to the webview.
     #[serde(skip_serializing)]
@@ -56,6 +56,18 @@ pub struct DeviceCode {
     pub verification_uri: String,
     pub expires_in: u64,
     pub interval: u64,
+}
+
+impl std::fmt::Debug for DeviceCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceCode")
+            .field("device_code", &"[REDACTED]")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("expires_in", &self.expires_in)
+            .field("interval", &self.interval)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -162,28 +174,44 @@ impl Http for UreqHttp {
         token: &str,
         body: Option<&str>,
     ) -> Result<(u16, String), GithubError> {
-        let token = token.trim();
-        let response = match (method, body) {
-            ("POST", Some(body)) => {
-                let mut request = self
-                    .agent
-                    .post(url)
-                    .header("Accept", "application/vnd.github+json")
-                    .header("Content-Type", "application/json");
-                if !token.is_empty() {
-                    request = request.header("Authorization", format!("Bearer {token}"));
+        let token: &str = token.trim();
+        let auth: Option<String> = (!token.is_empty()).then(|| format!("Bearer {token}"));
+        let upper: String = method.to_ascii_uppercase();
+        let response = match upper.as_str() {
+            "GET" | "HEAD" | "DELETE" => {
+                let mut request = match upper.as_str() {
+                    "GET" => self.agent.get(url),
+                    "HEAD" => self.agent.head(url),
+                    _ => self.agent.delete(url),
                 }
-                request.send(body)
-            }
-            _ => {
-                let mut request = self
-                    .agent
-                    .get(url)
-                    .header("Accept", "application/vnd.github+json");
-                if !token.is_empty() {
-                    request = request.header("Authorization", format!("Bearer {token}"));
+                .header("Accept", "application/vnd.github+json");
+                if let Some(auth) = &auth {
+                    request = request.header("Authorization", auth.as_str());
                 }
                 request.call()
+            }
+            "POST" | "PUT" | "PATCH" => {
+                let mut request = match upper.as_str() {
+                    "POST" => self.agent.post(url),
+                    "PUT" => self.agent.put(url),
+                    _ => self.agent.patch(url),
+                }
+                .header("Accept", "application/vnd.github+json");
+                if let Some(auth) = &auth {
+                    request = request.header("Authorization", auth.as_str());
+                }
+                if let Some(body) = body {
+                    request
+                        .header("Content-Type", "application/json")
+                        .send(body)
+                } else {
+                    request.send_empty()
+                }
+            }
+            other => {
+                return Err(GithubError::Protocol(format!(
+                    "unsupported HTTP method: {other}"
+                )));
             }
         }
         .map_err(|error| GithubError::Network(error.to_string()))?;
@@ -226,14 +254,28 @@ pub fn wait_for_token(
     cancelled: &AtomicBool,
     sleep: &dyn Fn(Duration),
 ) -> Result<String, GithubError> {
+    let deadline: Option<Instant> =
+        Instant::now().checked_add(Duration::from_secs(code.expires_in));
     let mut interval: u64 = code.interval.max(1);
     let mut waited: u64 = 0;
     loop {
         if cancelled.load(Ordering::SeqCst) {
             return Err(GithubError::Cancelled);
         }
-        sleep(Duration::from_secs(interval));
-        waited += interval;
+        let sleep_for: Duration = match deadline {
+            Some(deadline) => {
+                let remaining: Duration = deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or(GithubError::Expired)?;
+                if remaining.is_zero() {
+                    return Err(GithubError::Expired);
+                }
+                Duration::from_secs(interval).min(remaining)
+            }
+            None => Duration::from_secs(interval),
+        };
+        sleep(sleep_for);
+        waited = waited.saturating_add(interval);
         if cancelled.load(Ordering::SeqCst) {
             return Err(GithubError::Cancelled);
         }
@@ -252,13 +294,19 @@ pub fn wait_for_token(
         }
         match reply.error.as_deref() {
             Some("authorization_pending") => {}
-            Some("slow_down") => interval = reply.interval.unwrap_or(interval + 5),
+            Some("slow_down") => {
+                interval = reply
+                    .interval
+                    .unwrap_or_else(|| interval.saturating_add(5))
+                    .max(1);
+            }
             Some("expired_token") => return Err(GithubError::Expired),
             Some("access_denied") => return Err(GithubError::Denied),
             Some(other) => return Err(GithubError::Rejected(other.to_owned())),
             None => return Err(GithubError::Protocol("empty token reply".to_owned())),
         }
-        if waited > code.expires_in {
+        // Track both elapsed sleep intervals (for instant test sleeps) and wall-clock time.
+        if waited > code.expires_in || deadline.is_some_and(|d| Instant::now() >= d) {
             return Err(GithubError::Expired);
         }
     }
@@ -355,7 +403,12 @@ pub fn repository_of(url: &str) -> Option<String> {
         Some((_, rest)) => rest.split_once('/')?,
         None => url.split_once(':')?,
     };
-    let host: &str = authority.rsplit('@').next()?.split(':').next()?;
+    let host_and_port: &str = authority.rsplit('@').next()?;
+    let host: &str = match host_and_port.split_once(':') {
+        None => host_and_port,
+        Some((host, port)) if !port.is_empty() && port.parse::<u16>().is_ok() => host,
+        Some(_) => return None,
+    };
     if !host.eq_ignore_ascii_case("github.com") {
         return None;
     }
@@ -364,6 +417,8 @@ pub fn repository_of(url: &str) -> Option<String> {
     let plain = |part: &str| {
         !part.is_empty()
             && !part.starts_with('.')
+            && !part.ends_with('.')
+            && !part.contains("..")
             && part
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -432,8 +487,7 @@ fn quiet(program: &str) -> std::process::Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(crate::CREATE_NO_WINDOW);
     }
     command
 }
@@ -448,11 +502,13 @@ fn quiet(program: &str) -> std::process::Command {
 /// 5. Git Credential Manager entry
 /// 6. Git credential helper (`git credential fill`)
 pub fn probe_local_github_token() -> Option<String> {
-    // 1. Environment variables
-    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
-        let trimmed = token.trim();
-        if is_valid_token_shape(trimmed) {
-            return Some(trimmed.to_owned());
+    // 1. Environment variables (fall through when the first is unset or invalid)
+    for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(token) = std::env::var(name) {
+            let trimmed: &str = token.trim();
+            if is_valid_token_shape(trimmed) {
+                return Some(trimmed.to_owned());
+            }
         }
     }
 
@@ -534,19 +590,41 @@ fn read_gh_hosts_file() -> Option<String> {
     None
 }
 
+fn strip_yaml_value(raw: &str) -> &str {
+    let trimmed: &str = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split_once('"').map_or(rest, |(value, _)| value)
+    } else if let Some(rest) = trimmed.strip_prefix('\'') {
+        rest.split_once('\'').map_or(rest, |(value, _)| value)
+    } else {
+        trimmed.split('#').next().unwrap_or("").trim()
+    }
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    line.split('#').next().unwrap_or("").trim_end()
+}
+
 fn parse_oauth_token_from_hosts(content: &str) -> Option<String> {
     let mut in_github: bool = false;
     for line in content.lines() {
         let trimmed: &str = line.trim();
-        if line.starts_with("github.com:") {
-            in_github = true;
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if in_github && !line.starts_with(' ') && !line.starts_with('\t') && line.ends_with(':') {
-            in_github = false;
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            let header: &str = strip_yaml_comment(line);
+            let key: &str = header.strip_suffix(':').map(str::trim).unwrap_or("");
+            let unquoted: &str = key
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| key.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                .unwrap_or(key);
+            in_github = header.ends_with(':') && unquoted.eq_ignore_ascii_case("github.com");
+            continue;
         }
         if in_github && let Some(rest) = trimmed.strip_prefix("oauth_token:") {
-            let tok: &str = rest.trim();
+            let tok: &str = strip_yaml_value(rest);
             if !tok.is_empty() {
                 return Some(tok.to_owned());
             }
@@ -620,7 +698,7 @@ impl TokenStore for KeychainStore {
 /// it: any username works with a token, and the token is the password.
 pub fn answer_for_prompt(prompt: &str, token: &str) -> Option<String> {
     let lower: String = prompt.to_ascii_lowercase();
-    if !lower.contains("https://") || !host_is_github(&lower) {
+    if !host_is_github_lower(&lower) {
         return None;
     }
     if lower.starts_with("username for") {
@@ -632,18 +710,26 @@ pub fn answer_for_prompt(prompt: &str, token: &str) -> Option<String> {
     }
 }
 
-/// True only for `github.com` itself, not look-alikes such as `evilgithub.com`.
-fn host_is_github(lower_prompt: &str) -> bool {
+/// True only for HTTPS prompts targeting `github.com` (optional `:443`),
+/// rejecting look-alikes such as `evilgithub.com` or unexpected ports.
+pub fn host_is_github(prompt: &str) -> bool {
+    host_is_github_lower(&prompt.to_ascii_lowercase())
+}
+
+fn host_is_github_lower(lower_prompt: &str) -> bool {
     let Some(start) = lower_prompt.find("https://") else {
         return false;
     };
     let rest: &str = &lower_prompt[start + "https://".len()..];
     let authority: &str = rest
-        .split(|c: char| c == '/' || c == '\'' || c.is_whitespace())
+        .split(|c: char| matches!(c, '/' | '\'' | '"' | '?' | '#') || c.is_whitespace())
         .next()
         .unwrap_or("");
-    let host: &str = authority.rsplit('@').next().unwrap_or("");
-    host == "github.com"
+    let host_and_port: &str = authority.rsplit('@').next().unwrap_or("");
+    match host_and_port.split_once(':') {
+        None => host_and_port == "github.com",
+        Some((host, port)) => host == "github.com" && port == "443",
+    }
 }
 
 #[cfg(test)]
@@ -859,7 +945,11 @@ mod tests {
         for url in [
             "https://gitlab.com/octo/app.git",
             "https://github.com.evil.io/octo/app",
+            "https://github.com:evil/octo/app",
+            "https://github.com:/octo/app",
             "https://github.com/octo",
+            "https://github.com/octo/app..bad",
+            "https://github.com/octo/app.",
             "https://github.com/octo/app/../../user",
             "https://github.com/octo/app?x=1",
             "D:/projects/app",
@@ -937,8 +1027,22 @@ mod tests {
             parse_oauth_token_from_hosts(sample).as_deref(),
             Some("gho_testtoken12345678")
         );
+        let quoted = "github.com: # work\n    oauth_token: \"gho_quotedtoken12345\" # inline\n";
+        assert_eq!(
+            parse_oauth_token_from_hosts(quoted).as_deref(),
+            Some("gho_quotedtoken12345")
+        );
+        let other_host = "github.com:   \n    user: testuser\nghe.example.com:   # corp\n    oauth_token: gho_wronghost1234567\n";
+        assert_eq!(parse_oauth_token_from_hosts(other_host), None);
         let sample_empty = "github.com:\n    user: testuser\n";
         assert_eq!(parse_oauth_token_from_hosts(sample_empty), None);
+    }
+
+    #[test]
+    fn redacts_device_code_in_debug_output() {
+        let debug = format!("{:?}", code());
+        assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains("\"dc\""));
     }
 
     #[test]

@@ -64,7 +64,7 @@ impl Database {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![THEME_KEY, theme.as_str()],
         )?;
-        self.settings()
+        Ok(Settings { theme })
     }
 }
 

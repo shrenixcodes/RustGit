@@ -21,9 +21,9 @@ serde_json.workspace = true
 ureq = "3"
 sha2 = "0.10"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { version = "1.54.1", features = ["sync", "macros", "rt", "test-util", "time"] }
 
 [lints]

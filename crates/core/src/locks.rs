@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use tokio::sync::{
@@ -8,6 +8,13 @@ use tokio::sync::{
 
 /// How long a network operation waits for the one before it.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Acquires `mutex`, recovering the inner value if an earlier holder panicked.
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Per-repository reader/writer locks, and turns on the network.
 ///
@@ -23,10 +30,7 @@ pub struct RepositoryLocks {
 
 impl RepositoryLocks {
     fn lock_for(&self, repository_id: i64) -> Arc<RwLock<()>> {
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut locks = lock_unpoisoned(&self.locks);
         Arc::clone(locks.entry(repository_id).or_default())
     }
 
@@ -46,10 +50,7 @@ impl RepositoryLocks {
     /// Take the turn before `read` or `write`, never after.
     pub async fn network(&self, repository_id: i64) -> Option<OwnedMutexGuard<()>> {
         let turn: Arc<AsyncMutex<()>> = {
-            let mut network = self
-                .network
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut network = lock_unpoisoned(&self.network);
             Arc::clone(network.entry(repository_id).or_default())
         };
         tokio::time::timeout(PATIENCE, turn.lock_owned()).await.ok()
@@ -64,12 +65,8 @@ impl RepositoryLocks {
 
     /// Drops the lock entries for a repository that is no longer tracked.
     pub fn forget(&self, repository_id: i64) {
-        if let Ok(mut locks) = self.locks.lock() {
-            locks.remove(&repository_id);
-        }
-        if let Ok(mut network) = self.network.lock() {
-            network.remove(&repository_id);
-        }
+        lock_unpoisoned(&self.locks).remove(&repository_id);
+        lock_unpoisoned(&self.network).remove(&repository_id);
     }
 }
 

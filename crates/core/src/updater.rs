@@ -60,18 +60,103 @@ struct GitHubReleaseAsset {
     digest: Option<String>,
 }
 
-pub fn is_newer_version(latest: &str, current: &str) -> bool {
-    let parse = |v: &str| -> Option<(u64, u64, u64)> {
-        let s = v.trim().strip_prefix('v').unwrap_or(v.trim());
-        let mut parts = s.split('.');
-        let major: u64 = parts.next()?.parse().ok()?;
-        let minor: u64 = parts.next()?.parse().ok()?;
-        let patch_part = parts.next().unwrap_or("0");
-        let patch: u64 = patch_part.split('-').next()?.parse().ok()?;
-        Some((major, minor, patch))
+#[derive(Debug, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    Alpha(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::Alpha(_)) => std::cmp::Ordering::Less,
+            (Self::Alpha(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::Alpha(a), Self::Alpha(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+struct ParsedVersion {
+    core: Vec<u64>,
+    prerelease: Option<Vec<PreId>>,
+}
+
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
+    let trimmed: &str = raw.trim();
+    let without_prefix: &str = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    // Build metadata (`+...`) is ignored for precedence per SemVer 2.0.0.
+    let without_build: &str = without_prefix
+        .split_once('+')
+        .map_or(without_prefix, |(main, _)| main);
+    let (core_str, pre_str): (&str, Option<&str>) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
     };
-    match (parse(latest), parse(current)) {
-        (Some(l), Some(c)) => l > c,
+    let mut core: Vec<u64> = Vec::new();
+    for part in core_str.split('.') {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        core.push(part.parse().ok()?);
+    }
+    if core.len() < 2 {
+        return None;
+    }
+    let prerelease: Option<Vec<PreId>> = match pre_str {
+        None => None,
+        Some(pre) => {
+            if pre.is_empty() {
+                return None;
+            }
+            let mut ids: Vec<PreId> = Vec::new();
+            for part in pre.split('.') {
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return None;
+                }
+                if part.bytes().all(|b| b.is_ascii_digit()) {
+                    ids.push(PreId::Numeric(part.parse().ok()?));
+                } else {
+                    ids.push(PreId::Alpha(part.to_owned()));
+                }
+            }
+            Some(ids)
+        }
+    };
+    Some(ParsedVersion { core, prerelease })
+}
+
+fn compare_versions(a: &ParsedVersion, b: &ParsedVersion) -> std::cmp::Ordering {
+    let max_len: usize = a.core.len().max(b.core.len());
+    for i in 0..max_len {
+        let av: u64 = a.core.get(i).copied().unwrap_or(0);
+        let bv: u64 = b.core.get(i).copied().unwrap_or(0);
+        let ord = av.cmp(&bv);
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    match (&a.prerelease, &b.prerelease) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (Some(ap), Some(bp)) => ap.cmp(bp),
+    }
+}
+
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(l), Some(c)) => compare_versions(&l, &c) == std::cmp::Ordering::Greater,
         _ => false,
     }
 }
@@ -203,6 +288,19 @@ fn pick_asset_for_target<'a>(
         .map(|(_, asset)| asset)
 }
 
+const UPDATE_TEMP_PREFIX: &str = "rustgit-update-";
+const LEGACY_UPDATE_DIR: &str = "rustgit-update";
+
+fn is_valid_release_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag != "."
+        && tag != ".."
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
 /// Checks that an installer comes from this project's GitHub releases and
 /// has a plain installer file name, before anything is downloaded.
 pub fn validate_update_source(
@@ -234,23 +332,38 @@ pub fn validate_update_source(
     };
     // `<tag>/<file name>`: the file downloaded is the file named.
     match rest.split_once('/') {
-        Some((tag, name)) if !tag.is_empty() && name == file_name => Ok(()),
+        Some((tag, name)) if is_valid_release_tag(tag) && name == file_name => Ok(()),
         _ => Err(UpdaterError::Untrusted(
             "the download address does not match the installer name".to_owned(),
         )),
     }
 }
 
-/// Directory used to stage downloaded update installers.
-fn update_folder() -> PathBuf {
-    std::env::temp_dir().join("rustgit-update")
-}
-
-/// Removes previously downloaded update installers from the temp directory.
+/// Removes previously downloaded update installer directories from the temp directory.
 pub fn cleanup_old_installers() {
-    cleanup_installers_in(&update_folder());
+    cleanup_old_installers_in(&std::env::temp_dir());
 }
 
+fn cleanup_old_installers_in(parent: &Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy();
+        if name == LEGACY_UPDATE_DIR || name.starts_with(UPDATE_TEMP_PREFIX) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
 fn cleanup_installers_in(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
         return;
@@ -287,36 +400,47 @@ fn verify_hex_digest(actual_hex: &str, digest: &str) -> Result<(), UpdaterError>
     }
 }
 
-/// Downloads this project's installer directly to disk, verifies it against
-/// the published SHA-256 checksum, and starts the installer handoff.
+/// Downloads this project's installer into a private temporary directory,
+/// verifies it against the published SHA-256 checksum, and starts the installer handoff.
 pub fn apply_update(
     http: &dyn Http,
     download_url: &str,
     file_name: &str,
     digest: Option<&str>,
 ) -> Result<(), UpdaterError> {
-    if cfg!(target_os = "linux") {
-        return Err(UpdaterError::Untrusted(
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (http, download_url, file_name, digest);
+        Err(UpdaterError::Untrusted(
             "on Linux, install updates from the release page".to_owned(),
-        ));
+        ))
     }
-    validate_update_source(DEFAULT_REPOSITORY, download_url, file_name)?;
-    if !supports_automatic_install(file_name) {
-        return Err(UpdaterError::Untrusted(
-            "this installer is not supported on this platform".to_owned(),
-        ));
-    }
-    let Some(digest) = digest.filter(|d| is_supported_digest(d)) else {
-        return Err(UpdaterError::Untrusted(
-            "this update has no published SHA-256 checksum; install it from the release page"
-                .to_owned(),
-        ));
-    };
+    #[cfg(not(target_os = "linux"))]
+    {
+        validate_update_source(DEFAULT_REPOSITORY, download_url, file_name)?;
+        if !supports_automatic_install(file_name) {
+            return Err(UpdaterError::Untrusted(
+                "this installer is not supported on this platform".to_owned(),
+            ));
+        }
+        let Some(digest) = digest.filter(|d| is_supported_digest(d)) else {
+            return Err(UpdaterError::Untrusted(
+                "this update has no published SHA-256 checksum; install it from the release page"
+                    .to_owned(),
+            ));
+        };
 
-    let folder: PathBuf = update_folder();
-    cleanup_installers_in(&folder);
-    let installer: PathBuf = download_verified(http, download_url, file_name, digest, &folder)?;
-    launch_installer(&installer)
+        let folder: tempfile::TempDir = tempfile::Builder::new()
+            .prefix(UPDATE_TEMP_PREFIX)
+            .tempdir()
+            .map_err(|e| UpdaterError::Download(e.to_string()))?;
+        let installer: PathBuf =
+            download_verified(http, download_url, file_name, digest, folder.path())?;
+        launch_installer(&installer)?;
+        // Keep the private directory on disk so the spawned installer can read it after exit.
+        let _ = folder.keep();
+        Ok(())
+    }
 }
 
 /// Downloads an installer into `folder`. What does not have the published
@@ -379,11 +503,13 @@ fn stream_to_file_with_sha256<R: Read>(
     Ok(hex)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn supports_automatic_install(file_name: &str) -> bool {
     (cfg!(target_os = "windows") && (file_name.ends_with(".exe") || file_name.ends_with(".msi")))
         || (cfg!(target_os = "macos") && file_name.ends_with(".dmg"))
 }
 
+#[cfg(not(target_os = "linux"))]
 fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
     #[cfg(target_os = "windows")]
     {
@@ -413,7 +539,7 @@ fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
                     "0"
                 },
             )
-            .creation_flags(0x08000000)
+            .creation_flags(crate::CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| UpdaterError::Launch(e.to_string()))?;
     }
@@ -424,14 +550,6 @@ fn launch_installer(path: &Path) -> Result<(), UpdaterError> {
             .spawn()
             .map_err(|e| UpdaterError::Launch(e.to_string()))?;
     }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = path;
-        Err(UpdaterError::Untrusted(
-            "on Linux, install updates from the release page".to_owned(),
-        ))
-    }
-    #[cfg(not(target_os = "linux"))]
     Ok(())
 }
 
@@ -444,10 +562,19 @@ mod tests {
         assert!(is_newer_version("v0.2.0", "v0.1.0"));
         assert!(is_newer_version("0.1.1", "0.1.0"));
         assert!(is_newer_version("1.0.0", "0.9.9"));
+        assert!(is_newer_version("1.2.3.1", "1.2.3"));
+        assert!(is_newer_version("1.0.0", "1.0.0-alpha"));
+        assert!(is_newer_version("1.0.0-alpha.10", "1.0.0-alpha.2"));
+        assert!(is_newer_version("1.0.0-beta", "1.0.0-alpha.9"));
+        assert!(is_newer_version("1.0.1+build.1", "1.0.0+build.99"));
+        assert!(!is_newer_version("1.0.0-alpha", "1.0.0"));
+        assert!(!is_newer_version("1.0.0+build.2", "1.0.0+build.1"));
+        assert!(!is_newer_version("1.2.3", "1.2.3.0"));
         assert!(!is_newer_version("v0.1.0", "v0.1.0"));
         assert!(!is_newer_version("v0.1.0", "v0.2.0"));
         assert!(!is_newer_version("nightly", "0.4.70"));
         assert!(!is_newer_version("canary", "v0.4.70"));
+        assert!(!is_newer_version("1.0.0-", "0.4.70"));
         assert!(!is_newer_version("", "0.4.70"));
     }
 
@@ -498,6 +625,15 @@ mod tests {
         ] {
             assert!(validate_update_source("o/r", url, name).is_err(), "{name}");
         }
+        for bad_tag in ["..", ".", "v1..2", "v1?x=1", "v1%2f2", "v1\\2"] {
+            let bad_url = format!(
+                "https://github.com/o/r/releases/download/{bad_tag}/RustGit_1.2.0_x64-setup.exe"
+            );
+            assert!(
+                validate_update_source("o/r", &bad_url, "RustGit_1.2.0_x64-setup.exe").is_err(),
+                "{bad_tag}"
+            );
+        }
     }
 
     /// Downloads `content` as an installer whose published checksum is that of "hello".
@@ -543,6 +679,18 @@ mod tests {
         std::fs::write(&old, b"old").expect("write old");
         cleanup_installers_in(dir.path());
         assert!(!old.exists());
+
+        let parent = tempfile::tempdir().expect("parent tempdir");
+        let prefixed = parent.path().join("rustgit-update-abc123");
+        let legacy = parent.path().join("rustgit-update");
+        let unrelated = parent.path().join("other-temp-dir");
+        std::fs::create_dir(&prefixed).expect("prefixed dir");
+        std::fs::create_dir(&legacy).expect("legacy dir");
+        std::fs::create_dir(&unrelated).expect("unrelated dir");
+        cleanup_old_installers_in(parent.path());
+        assert!(!prefixed.exists());
+        assert!(!legacy.exists());
+        assert!(unrelated.exists());
 
         let dest = dir.path().join("installer.part");
         let hex =

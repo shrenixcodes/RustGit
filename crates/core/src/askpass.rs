@@ -10,23 +10,28 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
+
+use crate::locks::lock_unpoisoned;
 
 pub const ADDRESS_VARIABLE: &str = "RUSTGIT_ASKPASS_ADDR";
 pub const TOKEN_VARIABLE: &str = "RUSTGIT_ASKPASS_TOKEN";
 
-const MAX_LINE: u64 = 8 * 1024;
+const MAX_LINE: usize = 8 * 1024;
 /// Stands for a line break inside a prompt, which is one line on the wire.
 const LINE_BREAK: char = '\u{1e}';
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Slightly longer than the UI prompt timeout (300 s) so expiry events fire first
+/// while still bounding waits if the broker stalls.
+const PROMPT_READ_TIMEOUT: Duration = Duration::from_secs(330);
 
 /// Payload of the `credential-requested` event. The prompt has any
 /// credentials embedded in URLs removed.
@@ -51,6 +56,7 @@ pub struct CredentialExpired {
 #[derive(Debug, Default)]
 pub struct PendingPrompts {
     next: AtomicU64,
+    cancelled: AtomicBool,
     waiting: Mutex<HashMap<String, Sender<Option<String>>>>,
 }
 
@@ -59,25 +65,31 @@ impl PendingPrompts {
     pub fn register(&self) -> (String, Receiver<Option<String>>) {
         let id: String = format!("credential-{}", self.next.fetch_add(1, Ordering::Relaxed));
         let (sender, receiver) = mpsc::channel();
-        if let Ok(mut waiting) = self.waiting.lock() {
-            waiting.insert(id.clone(), sender);
+        if self.cancelled.load(Ordering::SeqCst) {
+            let _ = sender.send(None);
+            return (id, receiver);
         }
+        lock_unpoisoned(&self.waiting).insert(id.clone(), sender);
         (id, receiver)
     }
 
     /// Delivers an answer (`None` = declined). False if the prompt is gone.
     pub fn answer(&self, id: &str, answer: Option<String>) -> bool {
-        let sender: Option<Sender<Option<String>>> = self
-            .waiting
-            .lock()
-            .ok()
-            .and_then(|mut waiting| waiting.remove(id));
+        let sender: Option<Sender<Option<String>>> = lock_unpoisoned(&self.waiting).remove(id);
         sender.is_some_and(|sender| sender.send(answer).is_ok())
     }
 
     pub fn forget(&self, id: &str) {
-        if let Ok(mut waiting) = self.waiting.lock() {
-            waiting.remove(id);
+        lock_unpoisoned(&self.waiting).remove(id);
+    }
+
+    /// Cancels all waiting prompts and rejects subsequent registrations so
+    /// shutdown never blocks waiting on a closed window.
+    pub fn cancel_all(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        let mut waiting = lock_unpoisoned(&self.waiting);
+        for (_, sender) in waiting.drain() {
+            let _ = sender.send(None);
         }
     }
 
@@ -90,6 +102,10 @@ impl PendingPrompts {
         timeout: Duration,
         on_expired: impl FnOnce(CredentialExpired),
     ) -> Option<String> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            self.forget(id);
+            return None;
+        }
         let answer = receiver.recv_timeout(timeout);
         self.forget(id);
         match answer {
@@ -112,27 +128,47 @@ pub type PromptHandler = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub struct AskpassBroker {
     address: SocketAddr,
     token: String,
+    shutdown: Arc<AtomicBool>,
 }
 
 impl AskpassBroker {
-    /// Starts the listener thread, which lives as long as the process.
+    /// Starts the listener thread until [`Self::shutdown`] is called or the process exits.
     pub fn start(handler: PromptHandler) -> io::Result<Self> {
         let listener: TcpListener = TcpListener::bind(("127.0.0.1", 0))?;
         let address: SocketAddr = listener.local_addr()?;
         let token: String = random_token()?;
         let expected: String = token.clone();
+        let shutdown: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let stop: Arc<AtomicBool> = Arc::clone(&shutdown);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let handler: PromptHandler = Arc::clone(&handler);
                 let expected: String = expected.clone();
+                let stop_conn: Arc<AtomicBool> = Arc::clone(&stop);
                 std::thread::spawn(move || {
-                    if let Err(error) = serve(stream, &expected, &handler) {
+                    if let Err(error) = serve(stream, &expected, &stop_conn, &handler) {
                         tracing::debug!(%error, "askpass request failed");
                     }
                 });
             }
         });
-        Ok(Self { address, token })
+        Ok(Self {
+            address,
+            token,
+            shutdown,
+        })
+    }
+
+    /// Signals the accept loop and active handlers to stop accepting prompts.
+    pub fn shutdown(&self) {
+        if self.shutdown.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Wake the blocking `listener.incoming()` call so the listener thread exits promptly.
+        let _ = TcpStream::connect_timeout(&self.address, Duration::from_millis(200));
     }
 
     /// Environment that makes Git and ssh use `helper` for prompts.
@@ -153,19 +189,62 @@ fn random_token() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
-    let mut line: String = String::new();
-    reader.by_ref().take(MAX_LINE).read_line(&mut line)?;
+/// Reads one line bounded by both `MAX_LINE` and an absolute wall-clock `deadline`
+/// so slow-drip clients cannot reset the socket timeout indefinitely.
+fn read_line_with_deadline(
+    reader: &mut BufReader<TcpStream>,
+    deadline: Instant,
+) -> io::Result<String> {
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        if bytes.len() >= MAX_LINE {
+            break;
+        }
+        let remaining: Duration = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "askpass read timed out"))?;
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "askpass read timed out",
+            ));
+        }
+        reader.get_ref().set_read_timeout(Some(remaining))?;
+        let chunk: &[u8] = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(chunk) => chunk,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let space: usize = MAX_LINE - bytes.len();
+        let search: &[u8] = &chunk[..chunk.len().min(space)];
+        if let Some(newline) = search.iter().position(|&b| b == b'\n') {
+            bytes.extend_from_slice(&search[..=newline]);
+            reader.consume(newline + 1);
+            break;
+        }
+        let taken: usize = search.len();
+        bytes.extend_from_slice(search);
+        reader.consume(taken);
+    }
+    let line: String = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io::Result<()> {
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
+fn serve(
+    stream: TcpStream,
+    expected_token: &str,
+    shutdown: &AtomicBool,
+    handler: &PromptHandler,
+) -> io::Result<()> {
+    let deadline: Instant = Instant::now() + REQUEST_TIMEOUT;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream.try_clone()?);
-    let token: String = read_line(&mut reader)?;
-    let prompt: String = read_line(&mut reader)?.replace(LINE_BREAK, "\n");
+    let token: String = read_line_with_deadline(&mut reader, deadline)?;
+    let prompt: String = read_line_with_deadline(&mut reader, deadline)?.replace(LINE_BREAK, "\n");
     let mut stream: TcpStream = stream;
-    if token != expected_token {
+    if token != expected_token || shutdown.load(Ordering::SeqCst) {
         return stream.write_all(b"CANCEL\n");
     }
     match handler(&prompt) {
@@ -179,24 +258,42 @@ fn serve(stream: TcpStream, expected_token: &str, handler: &PromptHandler) -> io
 
 /// Asks the broker at `address`; `Ok(None)` when the user declined.
 pub fn ask(address: &str, token: &str, prompt: &str) -> io::Result<Option<String>> {
-    let mut stream: TcpStream = TcpStream::connect(address)?;
+    let socket_addr: SocketAddr = address
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid askpass address"))?;
+    let mut stream: TcpStream = TcpStream::connect_timeout(&socket_addr, REQUEST_TIMEOUT)?;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
     let prompt: String = prompt
         .replace("\r\n", "\n")
         .replace(['\r', '\n'], &LINE_BREAK.to_string());
     stream.write_all(format!("{token}\n{prompt}\n").as_bytes())?;
+    let deadline: Instant = Instant::now() + PROMPT_READ_TIMEOUT;
     let mut reader: BufReader<TcpStream> = BufReader::new(stream);
-    if read_line(&mut reader)? != "OK" {
+    if read_line_with_deadline(&mut reader, deadline)? != "OK" {
         return Ok(None);
     }
-    Ok(Some(read_line(&mut reader)?))
+    Ok(Some(read_line_with_deadline(&mut reader, deadline)?))
 }
 
 /// Entry point for the helper mode of the executable. Returns `None` when
 /// the process was not started as a prompt helper, otherwise its exit code.
 pub fn run_helper(arguments: &[String]) -> Option<i32> {
-    let address: String = std::env::var(ADDRESS_VARIABLE).ok()?;
-    let token: String = std::env::var(TOKEN_VARIABLE).ok()?;
-    let prompt: &str = arguments.get(1)?;
+    let address = std::env::var_os(ADDRESS_VARIABLE);
+    let token = std::env::var_os(TOKEN_VARIABLE);
+    if address.is_none() && token.is_none() {
+        return None;
+    }
+    // Once either askpass variable is set, never fall through to spawning the full GUI.
+    let (Some(address), Some(token)) = (
+        address.and_then(|v| v.into_string().ok()),
+        token.and_then(|v| v.into_string().ok()),
+    ) else {
+        return Some(1);
+    };
+    let Some(prompt) = arguments.get(1) else {
+        return Some(1);
+    };
     match ask(&address, &token, prompt) {
         Ok(Some(answer)) => {
             let mut out = io::stdout().lock();
@@ -219,7 +316,17 @@ fn contains_word(haystack: &str, word: &str) -> bool {
 /// Whether the answer to `prompt` should be hidden while typing.
 pub fn is_secret_prompt(prompt: &str) -> bool {
     let lower: String = prompt.to_ascii_lowercase();
-    lower.contains("password") || lower.contains("passphrase") || contains_word(&lower, "pin")
+    if lower.trim_start().starts_with("username for") {
+        return false;
+    }
+    lower.contains("password")
+        || lower.contains("passphrase")
+        || lower.contains("api key")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+        || ["pin", "token", "secret", "otp", "totp", "mfa", "code"]
+            .iter()
+            .any(|word| contains_word(&lower, word))
 }
 
 #[cfg(test)]
@@ -332,11 +439,42 @@ mod tests {
         ));
         assert!(is_secret_prompt("Enter PIN for authenticator: "));
         assert!(is_secret_prompt("PIN: "));
+        assert!(is_secret_prompt("GitHub token: "));
+        assert!(is_secret_prompt("Client secret: "));
+        assert!(is_secret_prompt("API key: "));
+        assert!(is_secret_prompt("Enter OTP: "));
+        assert!(is_secret_prompt("TOTP code: "));
+        assert!(is_secret_prompt("MFA verification: "));
+        assert!(is_secret_prompt("Verification code: "));
         assert!(!is_secret_prompt("Username for 'https://github.com': "));
         assert!(!is_secret_prompt(
             "Username for 'https://shopping.example.com': "
         ));
         assert!(!is_secret_prompt("Username for 'https://pinboard.in': "));
+        assert!(!is_secret_prompt(
+            "Username for 'https://code.example.com': "
+        ));
+    }
+
+    #[test]
+    fn cancel_all_wakes_waiters_without_expiry() {
+        let pending = PendingPrompts::default();
+        let (request_id, receiver) = pending.register();
+        pending.cancel_all();
+        let mut expired = false;
+        let answer = pending.wait_for_answer(&request_id, receiver, Duration::from_secs(5), |_| {
+            expired = true;
+        });
+        assert_eq!(answer, None);
+        assert!(!expired);
+        let (after_id, after_rx) = pending.register();
+        assert_eq!(
+            pending.wait_for_answer(&after_id, after_rx, Duration::from_secs(5), |_| {
+                expired = true;
+            }),
+            None
+        );
+        assert!(!expired);
     }
 
     #[test]

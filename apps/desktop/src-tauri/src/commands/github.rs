@@ -4,8 +4,8 @@
 //! never returned to the webview. Git receives it through the credential
 //! prompt broker (see `start_credential_broker`).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use rustgit_core::github::{
@@ -21,12 +21,42 @@ use crate::state::{AppState, blocking};
 
 pub const SIGN_IN_EVENT: &str = "github-sign-in-finished";
 
+/// Interruptible cancellation primitive for the device-flow polling loop.
+#[derive(Default)]
+struct SignInCancel {
+    flag: AtomicBool,
+    state: Mutex<bool>,
+    signal: Condvar,
+}
+
+impl SignInCancel {
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        let mut cancelled = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cancelled = true;
+        self.signal.notify_all();
+    }
+
+    fn wait(&self, duration: Duration) {
+        let cancelled = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !*cancelled {
+            let _ = self.signal.wait_timeout(cancelled, duration);
+        }
+    }
+}
+
 /// Shared GitHub services.
 pub struct GithubState {
     pub http: Arc<dyn Http>,
     pub store: Arc<dyn TokenStore>,
     pub client_id: Option<String>,
-    sign_in: std::sync::Mutex<Option<Arc<AtomicBool>>>,
+    sign_in: Mutex<Option<Arc<SignInCancel>>>,
 }
 
 impl GithubState {
@@ -35,7 +65,43 @@ impl GithubState {
             http: Arc::new(UreqHttp::default()),
             store,
             client_id: configured_client_id(),
-            sign_in: std::sync::Mutex::new(None),
+            sign_in: Mutex::new(None),
+        }
+    }
+
+    /// Cancels and clears any in-progress device-flow sign-in.
+    pub fn cancel_all(&self) {
+        let previous = self
+            .sign_in
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(cancel) = previous {
+            cancel.cancel();
+        }
+    }
+
+    fn replace_sign_in(&self, next: Arc<SignInCancel>) {
+        let previous = self
+            .sign_in
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(next);
+        if let Some(cancel) = previous {
+            cancel.cancel();
+        }
+    }
+
+    fn clear_sign_in_if_current(&self, current: &Arc<SignInCancel>) {
+        let mut slot = self
+            .sign_in
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, current))
+        {
+            *slot = None;
         }
     }
 }
@@ -75,6 +141,15 @@ pub struct SignInFinished {
     pub error: Option<String>,
 }
 
+async fn with_github<T, F>(state: &AppState, work: F) -> CommandResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&GithubState) -> CommandResult<T> + Send + 'static,
+{
+    let github: Arc<GithubState> = Arc::clone(&state.github);
+    blocking(move || work(&github)).await
+}
+
 fn stored_token(github: &GithubState) -> CommandResult<String> {
     github.store.load().map_err(command_error)?.ok_or_else(|| {
         CommandError::new(
@@ -84,13 +159,12 @@ fn stored_token(github: &GithubState) -> CommandResult<String> {
     })
 }
 
-/// Runs a GitHub call with the stored token; a rejected token is forgotten.
-fn with_token<T>(
+fn with_loaded_token<T>(
     github: &GithubState,
+    token: &str,
     call: impl FnOnce(&dyn Http, &str) -> Result<T, GithubError>,
 ) -> CommandResult<T> {
-    let token: String = stored_token(github)?;
-    match call(github.http.as_ref(), &token) {
+    match call(github.http.as_ref(), token) {
         Err(GithubError::Unauthorized) => {
             let _ = github.store.clear();
             Err(command_error(GithubError::Unauthorized))
@@ -99,19 +173,26 @@ fn with_token<T>(
     }
 }
 
+/// Runs a GitHub call with the stored token; a rejected token is forgotten.
+fn with_token<T>(
+    github: &GithubState,
+    call: impl FnOnce(&dyn Http, &str) -> Result<T, GithubError>,
+) -> CommandResult<T> {
+    let token: String = stored_token(github)?;
+    with_loaded_token(github, &token, call)
+}
+
 #[tauri::command]
 pub async fn github_status(state: State<'_, AppState>) -> CommandResult<GithubStatus> {
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    blocking(move || {
+    with_github(&state, |github| {
         let configured: bool = github.client_id.is_some();
-        if github.store.load().map_err(command_error)?.is_none() {
+        let Some(token) = github.store.load().map_err(command_error)? else {
             return Ok(GithubStatus {
                 configured,
                 account: None,
             });
-        }
-        let account: GithubAccount =
-            with_token(&github, |http, token| github::current_account(http, token))?;
+        };
+        let account: GithubAccount = with_loaded_token(github, &token, github::current_account)?;
         Ok(GithubStatus {
             configured,
             account: Some(account),
@@ -134,31 +215,48 @@ pub async fn github_start_sign_in(
             "This build of RustGit cannot sign in with the browser. Use a token instead.",
         )
     })?;
-    let cancelled: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-    if let Ok(mut slot) = github.sign_in.lock()
-        && let Some(previous) = slot.replace(Arc::clone(&cancelled))
-    {
-        previous.store(true, Ordering::SeqCst);
-    }
-    let flow: Arc<GithubState> = Arc::clone(&github);
-    let code: DeviceCode = blocking(move || {
-        github::start_device_flow(flow.http.as_ref(), &client_id).map_err(command_error)
+    // Validate and request the new device code before cancelling any active flow.
+    let flow_client_id: String = client_id.clone();
+    let code: DeviceCode = with_github(&state, move |github| {
+        github::start_device_flow(github.http.as_ref(), &flow_client_id).map_err(command_error)
     })
     .await?;
+    if state.is_shutting_down() {
+        return Err(command_error(GithubError::Cancelled));
+    }
+
+    let cancel: Arc<SignInCancel> = Arc::new(SignInCancel::default());
+    github.replace_sign_in(Arc::clone(&cancel));
 
     let pending: DeviceCode = code.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        struct SignInGuard {
+            github: Arc<GithubState>,
+            cancel: Arc<SignInCancel>,
+        }
+        impl Drop for SignInGuard {
+            fn drop(&mut self) {
+                self.github.clear_sign_in_if_current(&self.cancel);
+            }
+        }
+        let _guard = SignInGuard {
+            github: Arc::clone(&github),
+            cancel: Arc::clone(&cancel),
+        };
         let result: Result<GithubAccount, GithubError> = (|| {
-            let client_id: &str = github.client_id.as_deref().unwrap_or_default();
             let token: String = github::wait_for_token(
                 github.http.as_ref(),
-                client_id,
+                &client_id,
                 &pending,
-                &cancelled,
-                &|duration: Duration| std::thread::sleep(duration),
+                &cancel.flag,
+                &|duration: Duration| cancel.wait(duration),
             )?;
+            let account: GithubAccount = github::current_account(github.http.as_ref(), &token)?;
+            if cancel.flag.load(Ordering::SeqCst) {
+                return Err(GithubError::Cancelled);
+            }
             github.store.save(&token)?;
-            github::current_account(github.http.as_ref(), &token)
+            Ok(account)
         })();
         let payload: SignInFinished = match result {
             Ok(account) => SignInFinished {
@@ -180,11 +278,7 @@ pub async fn github_start_sign_in(
 
 #[tauri::command]
 pub fn github_cancel_sign_in(state: State<'_, AppState>) {
-    if let Ok(mut slot) = state.github.sign_in.lock()
-        && let Some(flag) = slot.take()
-    {
-        flag.store(true, Ordering::SeqCst);
-    }
+    state.github.cancel_all();
 }
 
 #[tauri::command]
@@ -193,17 +287,17 @@ pub async fn github_save_pat(
     state: State<'_, AppState>,
     token: String,
 ) -> CommandResult<GithubAccount> {
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    let trimmed = token.trim().to_owned();
+    let trimmed: String = token.trim().to_owned();
     if !github::is_valid_token_shape(&trimmed) {
         return Err(CommandError::new(
             ErrorKind::InvalidRequest,
-            "This does not look like a GitHub token. Tokens begin with ghp_ or github_pat_.",
+            "This does not look like a GitHub token. Expected a token starting with ghp_, gho_, ghu_, ghs_, or github_pat_, or a 40-character hexadecimal token.",
         ));
     }
-    let account = blocking(move || {
-        let account =
+    let account: GithubAccount = with_github(&state, move |github| {
+        let account: GithubAccount =
             github::current_account(github.http.as_ref(), &trimmed).map_err(command_error)?;
+        github.cancel_all();
         github.store.save(&trimmed).map_err(command_error)?;
         Ok(account)
     })
@@ -220,8 +314,8 @@ pub async fn github_save_pat(
 
 #[tauri::command]
 pub async fn github_sign_out(state: State<'_, AppState>) -> CommandResult<()> {
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    blocking(move || github.store.clear().map_err(command_error)).await
+    state.github.cancel_all();
+    with_github(&state, |github| github.store.clear().map_err(command_error)).await
 }
 
 #[tauri::command]
@@ -229,9 +323,8 @@ pub async fn github_list_repositories(
     state: State<'_, AppState>,
     page: u32,
 ) -> CommandResult<Vec<GithubRepository>> {
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    blocking(move || {
-        with_token(&github, |http, token| {
+    with_github(&state, move |github| {
+        with_token(github, |http, token| {
             github::list_repositories(http, token, page)
         })
     })
@@ -245,9 +338,8 @@ pub async fn github_create_repository(
     description: Option<String>,
     private: bool,
 ) -> CommandResult<GithubRepository> {
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    blocking(move || {
-        with_token(&github, |http, token| {
+    with_github(&state, move |github| {
+        with_token(github, |http, token| {
             github::create_repository(http, token, name.trim(), description.as_deref(), private)
         })
     })
@@ -271,8 +363,7 @@ pub async fn github_commit_author(
     else {
         return Ok(None);
     };
-    let github: Arc<GithubState> = Arc::clone(&state.github);
-    blocking(move || {
+    with_github(&state, move |github| {
         let token: String = github
             .store
             .load()

@@ -1,15 +1,32 @@
 //! Stash and worktree commands (C-2).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustgit_core::CommandResult;
 use rustgit_git_engine::stash::{self, StashDetails, StashEntry};
 use rustgit_git_engine::worktree::{self, AddWorktree, Worktree};
-use rustgit_git_engine::{DEFAULT_CONTEXT_LINES, FileDiff, IntegrationResult, StatusSnapshot};
+use rustgit_git_engine::{
+    DEFAULT_CONTEXT_LINES, FileDiff, GitExecutor, GitResult, IntegrationResult, StatusSnapshot,
+};
 use tauri::State;
 
 use super::changes::{read, write};
 use crate::state::AppState;
+
+async fn mutate_worktrees<F>(
+    state: &AppState,
+    id: i64,
+    operation: F,
+) -> CommandResult<Vec<Worktree>>
+where
+    F: FnOnce(&GitExecutor, &Path) -> GitResult<()> + Send + 'static,
+{
+    write(state, id, move |git, root| {
+        operation(git, root)?;
+        worktree::list_worktrees(git, root)
+    })
+    .await
+}
 
 #[tauri::command]
 pub async fn list_stashes(state: State<'_, AppState>, id: i64) -> CommandResult<Vec<StashEntry>> {
@@ -101,7 +118,7 @@ pub async fn add_worktree(
     new_branch: Option<String>,
     commit: Option<String>,
 ) -> CommandResult<Vec<Worktree>> {
-    write(&state, id, move |git, root| {
+    mutate_worktrees(&state, id, move |git, root| {
         let path: PathBuf = PathBuf::from(path);
         worktree::add_worktree(
             git,
@@ -112,8 +129,7 @@ pub async fn add_worktree(
                 commit: commit.as_deref(),
                 ..AddWorktree::at(&path)
             },
-        )?;
-        worktree::list_worktrees(git, root)
+        )
     })
     .await
 }
@@ -126,18 +142,13 @@ pub async fn remove_worktree(
     path: String,
     force: bool,
 ) -> CommandResult<Vec<Worktree>> {
-    write(&state, id, move |git, root| {
-        worktree::remove_worktree(git, root, &PathBuf::from(path), force)?;
-        worktree::list_worktrees(git, root)
+    mutate_worktrees(&state, id, move |git, root| {
+        worktree::remove_worktree(git, root, &PathBuf::from(path), force)
     })
     .await
 }
 
 #[tauri::command]
 pub async fn prune_worktrees(state: State<'_, AppState>, id: i64) -> CommandResult<Vec<Worktree>> {
-    write(&state, id, |git, root| {
-        worktree::prune_worktrees(git, root)?;
-        worktree::list_worktrees(git, root)
-    })
-    .await
+    mutate_worktrees(&state, id, worktree::prune_worktrees).await
 }

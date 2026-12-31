@@ -31,6 +31,27 @@ pub async fn list_remotes(state: State<'_, AppState>, id: i64) -> CommandResult<
     read(&state, id, remote::list_remotes).await
 }
 
+async fn mutate_remotes<F>(
+    state: &AppState,
+    id: i64,
+    wait_for_network: bool,
+    operation: F,
+) -> CommandResult<Vec<Remote>>
+where
+    F: FnOnce(&GitExecutor, &Path) -> GitResult<()> + Send + 'static,
+{
+    let _turn = if wait_for_network {
+        state.locks.network(id).await
+    } else {
+        None
+    };
+    write(state, id, move |git, root| {
+        operation(git, root)?;
+        remote::list_remotes(git, root)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn add_remote(
     state: State<'_, AppState>,
@@ -38,9 +59,8 @@ pub async fn add_remote(
     name: String,
     url: String,
 ) -> CommandResult<Vec<Remote>> {
-    write(&state, id, move |git, root| {
-        remote::add_remote(git, root, &name, &url)?;
-        remote::list_remotes(git, root)
+    mutate_remotes(&state, id, false, move |git, root| {
+        remote::add_remote(git, root, &name, &url)
     })
     .await
 }
@@ -53,10 +73,8 @@ pub async fn set_remote_url(
     url: String,
     push: bool,
 ) -> CommandResult<Vec<Remote>> {
-    let _turn = state.locks.network(id).await;
-    write(&state, id, move |git, root| {
-        remote::set_remote_url(git, root, &name, &url, push)?;
-        remote::list_remotes(git, root)
+    mutate_remotes(&state, id, true, move |git, root| {
+        remote::set_remote_url(git, root, &name, &url, push)
     })
     .await
 }
@@ -68,16 +86,73 @@ pub async fn remove_remote(
     name: String,
 ) -> CommandResult<Vec<Remote>> {
     // A fetch that still runs would bring its branches back.
-    let _turn = state.locks.network(id).await;
-    write(&state, id, move |git, root| {
-        remote::remove_remote(git, root, &name)?;
-        remote::list_remotes(git, root)
+    mutate_remotes(&state, id, true, move |git, root| {
+        remote::remove_remote(git, root, &name)
     })
     .await
 }
 
+/// Ensures an operation is always removed from `OperationRegistry` even if the
+/// spawned task exits early or panics.
+struct OperationGuard {
+    app: AppHandle,
+    operation_id: String,
+    finished: bool,
+}
+
+impl OperationGuard {
+    fn new(app: AppHandle, operation_id: String) -> Self {
+        Self {
+            app,
+            operation_id,
+            finished: false,
+        }
+    }
+
+    fn finish<T>(
+        mut self,
+        state: &AppState,
+        repository_id: Option<i64>,
+        result: CommandResult<T>,
+        unchanged: bool,
+    ) {
+        self.finished = true;
+        finish(
+            &self.app,
+            state,
+            &self.operation_id,
+            repository_id,
+            result,
+            unchanged,
+        );
+    }
+
+    fn cancel(self, state: &AppState, repository_id: Option<i64>) {
+        self.finish::<()>(state, repository_id, Err(GitError::Cancelled.into()), false);
+    }
+}
+
+impl Drop for OperationGuard {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Some(state) = self.app.try_state::<AppState>()
+        {
+            state.operations.finish(&self.operation_id);
+        }
+    }
+}
+
+/// `None`: ref-change tracking not applicable (push, delete remote branch).
+/// `Some(true)`: fetch updated refs (refresh commit graph).
+/// `Some(false)`: fetch completed with no ref updates.
 type OperationWork = Box<
-    dyn FnOnce(&GitExecutor, &Path, &CancelToken, &mut dyn FnMut(Progress)) -> GitResult<()> + Send,
+    dyn FnOnce(
+            &GitExecutor,
+            &Path,
+            &CancelToken,
+            &mut dyn FnMut(Progress),
+        ) -> GitResult<Option<bool>>
+        + Send,
 >;
 
 /// Registers and starts a repository-scoped operation in the background. These
@@ -93,12 +168,24 @@ fn start_repository_operation(
     interactive: bool,
     work: OperationWork,
 ) -> OperationStarted {
-    let operation_id: String = state.operations.start(token.clone());
+    let operation_id: String = state.operations.start(Some(id), token.clone());
     let task_id: String = operation_id.clone();
     tauri::async_runtime::spawn(async move {
-        let state: State<'_, AppState> = app.state::<AppState>();
+        let guard = OperationGuard::new(app.clone(), task_id.clone());
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if state.is_shutting_down() {
+            guard.cancel(&state, Some(id));
+            return;
+        }
         let turn = state.locks.network(id).await;
         state.locks.settled(id).await;
+        if state.is_shutting_down() {
+            drop(turn);
+            guard.cancel(&state, Some(id));
+            return;
+        }
         let git: GitExecutor = if interactive {
             state.git.clone()
         } else {
@@ -106,15 +193,20 @@ fn start_repository_operation(
         };
         let database: Arc<Database> = Arc::clone(&state.database);
         let emitter: AppHandle = app.clone();
-        let progress_id: String = task_id.clone();
-        let result: CommandResult<()> = blocking(move || {
+        let progress_id: String = task_id;
+        let result: CommandResult<Option<bool>> = blocking(move || {
             let root: PathBuf = repository_root(&database, id)?;
             let mut report = progress_reporter(emitter, progress_id, Some(id), kind);
             Ok(work(&git, &root, &token, &mut report)?)
         })
         .await;
         drop(turn);
-        finish(&app, &state, &task_id, Some(id), result, false);
+        let changed: bool = matches!(result, Ok(Some(true)));
+        let unchanged: bool = matches!(result, Ok(Some(false)));
+        if changed {
+            schedule_commit_graph(&app, id);
+        }
+        guard.finish(&state, Some(id), result, unchanged);
     });
     OperationStarted { operation_id }
 }
@@ -184,45 +276,18 @@ pub fn start_fetch(
     background: Option<bool>,
 ) -> OperationStarted {
     // Background fetches never ask for credentials: they fail quietly instead.
-    let token: CancelToken = CancelToken::default();
-    let operation_id: String = state.operations.start(token.clone());
-    let task_id: String = operation_id.clone();
     let interactive: bool = background != Some(true);
-    tauri::async_runtime::spawn(async move {
-        let state: State<'_, AppState> = app.state::<AppState>();
-        let turn = state.locks.network(id).await;
-        state.locks.settled(id).await;
-        let git: GitExecutor = if interactive {
-            state.git.clone()
-        } else {
-            state.git.without_prompts()
-        };
-        let database: Arc<Database> = Arc::clone(&state.database);
-        let emitter: AppHandle = app.clone();
-        let progress_id: String = task_id.clone();
-        let result: CommandResult<bool> = blocking(move || {
-            let root: PathBuf = repository_root(&database, id)?;
-            let mut report =
-                progress_reporter(emitter, progress_id, Some(id), OperationKind::Fetch);
-            Ok(remote::fetch_checked(
-                &git,
-                &root,
-                remote.as_deref(),
-                prune,
-                &token,
-                &mut report,
-            )?)
-        })
-        .await;
-        drop(turn);
-        let changed: bool = matches!(result, Ok(true));
-        let unchanged: bool = matches!(result, Ok(false));
-        if changed {
-            schedule_commit_graph(&app, id);
-        }
-        finish(&app, &state, &task_id, Some(id), result, unchanged);
-    });
-    OperationStarted { operation_id }
+    start_repository_operation(
+        app,
+        &state,
+        id,
+        OperationKind::Fetch,
+        CancelToken::default(),
+        interactive,
+        Box::new(move |git, root, token, report| {
+            remote::fetch_checked(git, root, remote.as_deref(), prune, token, report).map(Some)
+        }),
+    )
 }
 
 /// Pulls in two phases: the fetch holds no lock, so everything else goes on
@@ -236,19 +301,31 @@ pub fn start_pull(
     mode: PullMode,
 ) -> OperationStarted {
     let token: CancelToken = CancelToken::default();
-    let operation_id: String = state.operations.start(token.clone());
+    let operation_id: String = state.operations.start(Some(id), token.clone());
     let task_id: String = operation_id.clone();
     tauri::async_runtime::spawn(async move {
-        let state: State<'_, AppState> = app.state::<AppState>();
+        let guard = OperationGuard::new(app.clone(), task_id.clone());
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if state.is_shutting_down() {
+            guard.cancel(&state, Some(id));
+            return;
+        }
         let kind: OperationKind = OperationKind::Pull;
         let database: Arc<Database> = Arc::clone(&state.database);
 
         let turn = state.locks.network(id).await;
         state.locks.settled(id).await;
+        if state.is_shutting_down() {
+            drop(turn);
+            guard.cancel(&state, Some(id));
+            return;
+        }
         let git: GitExecutor = state.git.clone();
         let fetch_token: CancelToken = token.clone();
         let emitter: AppHandle = app.clone();
-        let progress_id: String = task_id.clone();
+        let progress_id: String = task_id;
         let fetched: CommandResult<(PathBuf, PullFetch)> = blocking(move || {
             let root: PathBuf = repository_root(&database, id)?;
             let mut report = progress_reporter(emitter, progress_id, Some(id), kind);
@@ -260,7 +337,7 @@ pub fn start_pull(
         let result: CommandResult<()> = match fetched {
             Err(error) => Err(error),
             // From here on the working tree changes; cancelling is no longer possible.
-            Ok(_) if !token.commit() => Err(GitError::Cancelled.into()),
+            Ok(_) if state.is_shutting_down() || !token.commit() => Err(GitError::Cancelled.into()),
             Ok((root, fetched)) => {
                 let write_guard = state.locks.write(id).await;
                 let git: GitExecutor = state.git.clone();
@@ -278,7 +355,7 @@ pub fn start_pull(
         if result.is_ok() {
             schedule_commit_graph(&app, id);
         }
-        finish(&app, &state, &task_id, Some(id), result, false);
+        guard.finish(&state, Some(id), result, false);
     });
     OperationStarted { operation_id }
 }
@@ -334,6 +411,7 @@ pub fn start_push(
                 },
                 report,
             )
+            .map(|()| None)
         }),
     )
 }
@@ -354,7 +432,7 @@ pub fn start_delete_remote_branch(
         CancelToken::uncancellable(),
         true,
         Box::new(move |git, root, _token, report| {
-            remote::delete_remote_branch(git, root, &remote, &branch, report)
+            remote::delete_remote_branch(git, root, &remote, &branch, report).map(|()| None)
         }),
     )
 }
@@ -369,14 +447,21 @@ pub fn start_clone(
     directory_name: Option<String>,
 ) -> OperationStarted {
     let token: CancelToken = CancelToken::default();
-    let operation_id: String = state.operations.start(token.clone());
+    let operation_id: String = state.operations.start(None, token.clone());
     let task_id: String = operation_id.clone();
     tauri::async_runtime::spawn(async move {
-        let state: State<'_, AppState> = app.state::<AppState>();
+        let guard = OperationGuard::new(app.clone(), task_id.clone());
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        if state.is_shutting_down() {
+            guard.cancel(&state, None);
+            return;
+        }
         let git: GitExecutor = state.git.clone();
         let database: Arc<Database> = Arc::clone(&state.database);
         let emitter: AppHandle = app.clone();
-        let progress_id: String = task_id.clone();
+        let progress_id: String = task_id;
         let result: CommandResult<i64> = blocking(move || {
             let mut report = progress_reporter(emitter, progress_id, None, OperationKind::Clone);
             let location: RepositoryLocation = remote::clone(
@@ -391,7 +476,7 @@ pub fn start_clone(
         })
         .await;
         let repository_id: Option<i64> = result.as_ref().ok().copied();
-        finish(&app, &state, &task_id, repository_id, result, false);
+        guard.finish(&state, repository_id, result, false);
     });
     OperationStarted { operation_id }
 }

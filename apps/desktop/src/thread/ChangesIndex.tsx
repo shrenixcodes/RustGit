@@ -1,8 +1,9 @@
 import { memo, useEffect, useMemo, useRef, type MouseEvent } from "react";
 import { offsetsOf, useVirtualRows } from "../components/useVirtualRows";
-import { groupOf, isPartiallyStaged, splitPath, type NavigatorGroup } from "../features/changes/changeLabels";
+import { isPartiallyStaged, splitPath, type NavigatorGroup } from "../features/changes/changeLabels";
 import type { FileStatus } from "../services/types";
-import { groupByFolder, Squares } from "./fileGroups";
+import { FolderLabel, groupByFolder, Squares } from "./fileGroups";
+import { groupChanges } from "./reviewRows";
 import { StageBox, stageState } from "./StageBox";
 
 const HEADINGS: Record<NavigatorGroup, string> = { conflicts: "Conflicts", changes: "Changed", untracked: "New" };
@@ -17,7 +18,7 @@ const HEIGHT: Record<IndexRow["kind"], number> = { group: 36, folder: 28, file: 
 
 /** Files under the name of their folder, and of their group when there is more than one. They come in the order of the list beside them. */
 function buildIndex(files: readonly FileStatus[]): IndexRow[] {
-  const groups = (["conflicts", "changes", "untracked"] as const).map((group) => ({ group, members: files.filter((file) => groupOf(file) === group) })).filter(({ members }) => members.length > 0);
+  const groups = groupChanges(files);
   return groups.flatMap(({ group, members }): IndexRow[] => [
     ...(groups.length > 1 ? [{ kind: "group" as const, key: `g ${group}`, group, count: members.length }] : []),
     ...groupByFolder(members).flatMap(({ directory, files: inside }): IndexRow[] => [
@@ -48,12 +49,20 @@ export function ChangesIndex({ files, counts, current, onChoose, onStage }: Chan
   const offsets = useMemo(() => offsetsOf(rows.map((row) => HEIGHT[row.kind])), [rows]);
   const { start, end, ensureVisible } = useVirtualRows(container, rows, offsets);
   const at: number = rows.findIndex((row) => row.kind === "file" && row.file.path === current);
+  const activeTop: number | null = at >= 0 ? (offsets[at] as number) : null;
   // A neighbour comes into sight with it.
   useEffect(() => ensureVisible(at, at + 1, HEIGHT.folder), [at, ensureVisible]);
 
   return (
     <div ref={container} aria-hidden className="rg-index min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-4">
-      <div className="relative" style={{ height: offsets.at(-1) }}>
+      <div className="rg-fade-anim relative" style={{ height: offsets.at(-1) }}>
+        {activeTop !== null && (
+          <span
+            aria-hidden
+            style={{ transform: `translate3d(0, ${activeTop + 6}px, 0)` }}
+            className="pointer-events-none absolute top-0 left-0 z-10 h-[18px] w-0.5 rounded-full bg-accent transition-transform"
+          />
+        )}
         {rows.slice(start, end).map((row, offset) => {
           const place = { top: offsets[start + offset], height: HEIGHT[row.kind] };
           if (row.kind === "file") {
@@ -66,9 +75,9 @@ export function ChangesIndex({ files, counts, current, onChoose, onStage }: Chan
               <span className="rg-figures font-normal text-fg-muted">{row.count.toLocaleString("en")}</span>
             </p>
           ) : (
-            <p key={row.key} style={place} title={row.directory} dir="rtl" className="absolute inset-x-0 truncate px-3 pt-1.5 text-left text-sm leading-[22px] text-fg-muted">
-              <bdi dir="ltr">{row.directory}</bdi>
-            </p>
+            <div key={row.key} style={place} className="absolute inset-x-0 px-3 pt-1.5">
+              <FolderLabel directory={row.directory} />
+            </div>
           );
         })}
       </div>

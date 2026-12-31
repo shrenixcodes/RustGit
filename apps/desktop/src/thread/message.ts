@@ -13,7 +13,7 @@ export function reflow(text: string): string {
   /** The line before, as it was written; null when nothing may follow it. */
   let before: string | null = null;
   let code = false;
-  for (const line of text.split("\n")) {
+  for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
     const fence: boolean = line.trimStart().startsWith("```");
     const own: boolean = code || fence || line.trim() === "" || OWN_LINE.test(line);
     const [word = ""] = line.trimStart().split(/\s/, 1);

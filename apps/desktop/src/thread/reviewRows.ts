@@ -2,7 +2,9 @@ import type { ChangeTotals, DiffHunk, FileDiff, FileStatus, WorkingDiffSide } fr
 import { groupOf, type NavigatorGroup } from "../features/changes/changeLabels";
 import { buildCanvasRows, type CanvasRow, type DiffLayout } from "../features/changes/diffModel";
 import { textRows, type CodeColumns } from "../features/changes/wrap";
+import type { StagingRequest } from "../services/queries";
 import { lineHeightFor, type Personality } from "../stores/preferences";
+import { numbersOf } from "./diffParts";
 import { groupByFolder } from "./fileGroups";
 
 /** A hunk or a line; what else a diff says is a row of its own kind here. */
@@ -28,16 +30,21 @@ export type ReviewRow =
   | { kind: "message"; key: string; text: string; waiting: boolean }
   /** The heading of one side of a file that has both. */
   | { kind: "side"; key: string; side: WorkingDiffSide; added: number; deleted: number }
-  /** `first` and `last` are the edges of a block of code; `position` is the one of the hunk among the `setSize` hunks of the file. */
-  | { kind: "code"; key: string; path: string; hunk: DiffHunk; row: CodeRow; first: boolean; last: boolean; position: number; setSize: number }
+  /** `first` marks the opening row of a block of code; `numbers` aligns unified line-number gutters across the file. `position`/`setSize` are set on hunk rows only. */
+  | { kind: "code"; key: string; path: string; hunk: DiffHunk; row: CodeRow; first: boolean; numbers: "both" | "old" | "new"; position?: number; setSize?: number }
   /** Room below the last line of an open file. */
   | { kind: "gap"; key: string };
 
 const GROUPS: readonly NavigatorGroup[] = ["conflicts", "changes", "untracked"];
 
+/** Groups files by review section (conflicts, changes, untracked), omitting empty groups. */
+export function groupChanges(files: readonly FileStatus[]): Array<{ group: NavigatorGroup; members: FileStatus[] }> {
+  return GROUPS.map((group) => ({ group, members: files.filter((file) => groupOf(file) === group) })).filter(({ members }) => members.length > 0);
+}
+
 /** The order in which files are listed: conflicts, then what Git knows, then what is new, and each of them by folder. */
 export function inOrder(files: readonly FileStatus[]): FileStatus[] {
-  return GROUPS.flatMap((group) => groupByFolder(files.filter((file) => groupOf(file) === group)).flatMap((folder) => folder.files));
+  return groupChanges(files).flatMap(({ members }) => groupByFolder(members).flatMap((folder) => folder.files));
 }
 
 /** Added and removed lines per file, staged and not staged together; null for a binary file. */
@@ -65,6 +72,14 @@ export function sidesOf(file: FileStatus): WorkingDiffSide[] {
 
 /** A renamed file is two entries for Git: the new name, and the old one as deleted. */
 export const stagedPaths = (file: FileStatus): string[] => (file.originalPath === null ? [file.path] : [file.path, file.originalPath]);
+
+/** Returns the staging request that toggles a file between unstaged and staged, or null for conflicted/clean files. */
+export function stageFile(file: FileStatus): StagingRequest | null {
+  if (file.conflicted) return null;
+  if (file.unstaged !== null) return { kind: "stage", paths: [file.path] };
+  if (file.staged !== null) return { kind: "unstage", paths: stagedPaths(file) };
+  return null;
+}
 
 /** Both sides of a file as shown. `held` diffs are the previous ones, kept while the file is read again. */
 export interface FileDiffs {
@@ -106,7 +121,8 @@ export function buildReviewRows({ files, open, layout, diffs, folders }: ReviewS
     }
     // A side that failed to load does not hide the side that did.
     const both: boolean = sidesOf(file).length > 1;
-    const setSize: number = entry.diffs.reduce((count, diff) => count + diff.hunks.length, 0);
+    const allHunks: DiffHunk[] = entry.diffs.flatMap((diff) => diff.hunks);
+    const setSize: number = allHunks.length;
     let position = 0;
     for (const diff of entry.diffs) {
       const rows: readonly CanvasRow[] = buildCanvasRows([diff], layout);
@@ -122,8 +138,13 @@ export function buildReviewRows({ files, open, layout, diffs, folders }: ReviewS
           return;
         }
         const hunk = diff.hunks[row.hunkIndex] as DiffHunk;
-        if (row.kind === "hunk") [place, start, position] = [placeOf(path, side, hunk).line, index, position + 1];
-        out.push({ kind: "code", key: `d:${path}:${side}:${place}:${index - start}`, path, hunk, row, first: index === 1, last: index === rows.length - 1, position, setSize });
+        const numbers: "both" | "old" | "new" = numbersOf(hunk, allHunks);
+        if (row.kind === "hunk") {
+          [place, start, position] = [placeOf(path, side, hunk).line, index, position + 1];
+          out.push({ kind: "code", key: `d:${path}:${side}:${place}:${index - start}`, path, hunk, row, first: index === 1, numbers, position, setSize });
+          return;
+        }
+        out.push({ kind: "code", key: `d:${path}:${side}:${place}:${index - start}`, path, hunk, row, first: index === 1, numbers });
       });
     }
     if (entry.error !== null) message(path, `Could not read ${entry.diffs.length > 0 ? "the other side of the diff" : "the diff"}: ${entry.error}`);
@@ -151,7 +172,7 @@ export function buildReviewRows({ files, open, layout, diffs, folders }: ReviewS
     }
   };
 
-  const groups = GROUPS.map((group) => ({ group, members: files.filter((file) => groupOf(file) === group) })).filter(({ members }) => members.length > 0);
+  const groups = groupChanges(files);
   for (const { group, members } of groups) {
     if (groups.length > 1) out.push({ kind: "group", key: `g:${group}`, group, count: members.length });
     members.forEach((file, index) => appendFile(file, index + 1, members.length, false));

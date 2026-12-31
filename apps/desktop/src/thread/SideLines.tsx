@@ -1,15 +1,15 @@
 import { memo, useState, type CSSProperties } from "react";
 import { Button } from "../components/Button";
 import { tokensOfLine, type Language } from "../features/changes/highlight";
-import { pieces } from "./diffParts";
-import type { SideLine, SidePart, SideRow } from "./conflictLines";
+import { TokenizedLine } from "./diffParts";
+import type { SideLine, SideName, SidePart, SideRow } from "./conflictLines";
 
-export type SideName = "ours" | "base" | "theirs";
+export type { SideName } from "./conflictLines";
 
-/** A column of a comparison: which text it shows, and where that is in the rows. */
+/** A column of a comparison: which text it shows, and where that is in the rows (`null` for an empty spacer column). */
 export interface SideColumn {
   side: SideName;
-  cell: number;
+  cell: number | null;
   /** The whole text, for its colours. */
   lines: readonly string[];
   /** It was not chosen. */
@@ -81,39 +81,34 @@ const Row = memo(function Row({ row, columns, language, numbers }: { row: SideRo
   const hasBase: boolean = columns.some((column) => column.side === "base" && column.cell === 0);
   return (
     <div className="grid divide-x divide-divider" style={columnsStyle(columns.length)}>
-      {columns.map((column) => (
-        <Cell
-          key={column.side}
-          line={row.cells[column.cell] ?? null}
-          // The text it is compared with has a line here, and this side does not.
-          gone={hasBase && column.cell > 0 && row.cells[0]?.changed === true && row.cells[column.cell] === null}
-          column={column}
-          language={language}
-          numbers={numbers}
-        />
-      ))}
+      {columns.map((column) => {
+        const cellLine: SideLine | null = column.cell === null ? null : (row.cells[column.cell] ?? null);
+        return (
+          <Cell
+            key={column.side}
+            line={cellLine}
+            // The text it is compared with has a line here, and this side does not.
+            gone={hasBase && column.cell !== null && column.cell > 0 && row.cells[0]?.changed === true && cellLine === null}
+            column={column}
+            language={language}
+            numbers={numbers}
+          />
+        );
+      })}
     </div>
   );
 });
 
 function Cell({ line, gone, column, language, numbers }: { line: SideLine | null; gone: boolean; column: SideColumn; language: Language | null; numbers: boolean }) {
   const faded: string = column.faded === true ? "opacity-50" : "";
-  if (line === null) return <div data-side={gone ? column.side : undefined} data-gone={gone || undefined} className={`rg-line ${faded}`} />;
+  if (line === null) return <div data-side={gone ? column.side : undefined} data-gone={gone || undefined} className={`rg-line transition-opacity ${faded}`} />;
   const tokens = tokensOfLine(column.lines, line.number - 1, language);
   const { text, words } = line;
   return (
-    <div data-side={line.changed ? column.side : undefined} className={`rg-line ${faded}`}>
+    <div data-side={line.changed ? column.side : undefined} className={`rg-line transition-opacity ${faded}`}>
       {numbers && <span className="rg-line-number">{line.number}</span>}
       <span data-selectable className="rg-line-text pl-3.5">
-        {words === null || words.start === words.end ? (
-          pieces(text, tokens, 0, text.length)
-        ) : (
-          <>
-            {pieces(text, tokens, 0, words.start)}
-            <span className="rg-line-word">{pieces(text, tokens, words.start, words.end)}</span>
-            {pieces(text, tokens, words.end, text.length)}
-          </>
-        )}
+        <TokenizedLine text={text} tokens={tokens} words={words} />
       </span>
     </div>
   );
@@ -136,4 +131,4 @@ export function SideHeads({ sides }: { sides: ReadonlyArray<{ side: SideName; la
   );
 }
 
-export const SIDE_NAMES: Record<SideName, string> = { ours: "Ours", base: "Before", theirs: "Theirs" };
+const SIDE_NAMES: Record<SideName, string> = { ours: "Ours", base: "Before", theirs: "Theirs" };

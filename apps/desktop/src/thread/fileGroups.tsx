@@ -33,6 +33,15 @@ export function squaresFor(added: number, removed: number): Square[] {
 
 const COLOR: Record<Square, string> = { add: "var(--rg-diff-add-mark)", del: "var(--rg-diff-del-mark)", off: "color-mix(in srgb, currentColor 20%, transparent)" };
 
+/** Directory heading truncated from the left so the deepest folder name stays visible. */
+export function FolderLabel({ directory, className = "" }: { directory: string; className?: string }) {
+  return (
+    <p aria-hidden title={directory} dir="rtl" className={`truncate text-left text-sm leading-[22px] text-fg-muted ${className}`}>
+      <bdi dir="ltr">{directory}</bdi>
+    </p>
+  );
+}
+
 /** One box with four shadows: five squares without five elements. */
 export function Squares({ added, removed }: { added: number; removed: number }) {
   const [first = "off", ...rest] = squaresFor(added, removed);

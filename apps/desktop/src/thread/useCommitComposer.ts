@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 import type { IpcError } from "../services/ipc";
 import { useCommitContext, useCreateCommit, useStaging, useTotals, type CommitRequest } from "../services/queries";
@@ -84,39 +84,10 @@ export function useCommitComposer(repositoryId: number, status: StatusSnapshot):
   const busy: boolean = mutation.isPending || staging.isPending;
   const canCommit: boolean = hasSummary && hasContent && ctx !== undefined && !identityMissing && !busy;
 
-  const update = (patch: Partial<CommitDraft>): void => {
-    setDone(null);
-    setRefused(false);
-    if (mutation.error !== null) mutation.reset();
-    updateDraft(repositoryId, patch);
-  };
-
-  const toggleAmend = (amend: boolean): void => {
-    if (!amend) {
-      update({ amend: null, before: null, ...(draft.before ?? {}) });
-    } else if (amendable && head !== null) {
-      const own = { summary: draft.summary, description: draft.description };
-      const empty: boolean = own.summary.trim() === "" && own.description.trim() === "";
-      update({ amend: head.oid, before: own, ...(empty ? splitMessage(head.message) : {}) });
-    }
-  };
-
-  const commit = (): void => {
-    const sent: CommitDraft = draft;
-    mutation.mutate({ message: composeMessage(sent.summary, sent.description), amend: amending, sent }, { onSuccess: setDone });
-  };
-
-  const submit = (): void => {
-    if (busy) return;
-    if (canCommit) commit();
-    else if (hasSummary && !hasContent && !identityMissing && ctx !== undefined && counts.conflicted === 0 && status.files.length > 0) setAsked(true);
-    else setRefused(true);
-  };
-
-  const answerStageAll = (yes: boolean): void => {
-    if (!yes) setAsked(false);
-    else staging.mutate({ kind: "stage_all" }, { onSuccess: commit, onSettled: () => setAsked(false) });
-  };
+  const draftRef = useRef<CommitDraft>(draft);
+  draftRef.current = draft;
+  // Incremented on user draft edits so an in-flight commit never overwrites feedback after the user keeps typing.
+  const draftRev = useRef<number>(0);
 
   const reason: string | null = identityMissing
     ? "Set your name and email in Git first."
@@ -130,25 +101,91 @@ export function useCommitComposer(repositoryId: number, status: StatusSnapshot):
           ? "Write what you changed."
           : null;
 
-  return {
-    draft,
-    update,
-    amending,
-    amendable,
-    toggleAmend,
-    submit,
-    canCommit,
-    reason,
-    refused: refused && reason !== null,
-    stageAllAsked: asked ? status.files.length : null,
-    answerStageAll,
-    busy,
-    context,
-    totals,
-    mutation,
-    done,
-    stagedFiles,
-    merging,
-    identityMissing,
-  };
+  useEffect(() => {
+    if (refused && reason === null) setRefused(false);
+  }, [refused, reason]);
+
+  const latestRef = useRef({ amendable, head, amending, busy, canCommit, hasSummary, hasContent, identityMissing, ctxDefined: ctx !== undefined, conflicted: counts.conflicted, fileCount: status.files.length, mutation, staging });
+  latestRef.current = { amendable, head, amending, busy, canCommit, hasSummary, hasContent, identityMissing, ctxDefined: ctx !== undefined, conflicted: counts.conflicted, fileCount: status.files.length, mutation, staging };
+
+  const update = useCallback(
+    (patch: Partial<CommitDraft>): void => {
+      draftRev.current += 1;
+      setDone(null);
+      setRefused(false);
+      if (latestRef.current.mutation.error !== null) latestRef.current.mutation.reset();
+      updateDraft(repositoryId, patch);
+    },
+    [repositoryId, updateDraft],
+  );
+
+  const toggleAmend = useCallback(
+    (amend: boolean): void => {
+      const cur = latestRef.current;
+      const currentDraft: CommitDraft = draftRef.current;
+      if (!amend) {
+        update({ amend: null, before: null, ...(currentDraft.before ?? {}) });
+      } else if (cur.amendable && cur.head !== null) {
+        const own = { summary: currentDraft.summary, description: currentDraft.description };
+        const empty: boolean = own.summary.trim() === "" && own.description.trim() === "";
+        update({ amend: cur.head.oid, before: own, ...(empty ? splitMessage(cur.head.message) : {}) });
+      }
+    },
+    [update],
+  );
+
+  const commit = useCallback((): void => {
+    const sent: CommitDraft = draftRef.current;
+    const rev: number = draftRev.current;
+    const { amending: isAmending, mutation: currentMutation } = latestRef.current;
+    currentMutation.mutate(
+      { message: composeMessage(sent.summary, sent.description), amend: isAmending, sent },
+      {
+        onSuccess: (result) => {
+          if (draftRev.current === rev) setDone(result);
+        },
+      },
+    );
+  }, []);
+
+  const submit = useCallback((): void => {
+    const cur = latestRef.current;
+    if (cur.busy) return;
+    if (cur.canCommit) commit();
+    else if (cur.hasSummary && !cur.hasContent && !cur.identityMissing && cur.ctxDefined && cur.conflicted === 0 && cur.fileCount > 0) setAsked(true);
+    else setRefused(true);
+  }, [commit]);
+
+  const answerStageAll = useCallback(
+    (yes: boolean): void => {
+      if (!yes) setAsked(false);
+      else latestRef.current.staging.mutate({ kind: "stage_all" }, { onSuccess: commit, onSettled: () => setAsked(false) });
+    },
+    [commit],
+  );
+
+  return useMemo(
+    () => ({
+      draft,
+      update,
+      amending,
+      amendable,
+      toggleAmend,
+      submit,
+      canCommit,
+      reason,
+      refused: refused && reason !== null,
+      stageAllAsked: asked ? status.files.length : null,
+      answerStageAll,
+      busy,
+      context,
+      totals,
+      mutation,
+      done,
+      stagedFiles,
+      merging,
+      identityMissing,
+    }),
+    [draft, update, amending, amendable, toggleAmend, submit, canCommit, reason, refused, asked, status.files.length, answerStageAll, busy, context, totals, mutation, done, stagedFiles, merging, identityMissing],
+  );
 }

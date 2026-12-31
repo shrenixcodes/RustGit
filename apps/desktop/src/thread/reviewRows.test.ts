@@ -50,9 +50,9 @@ describe("buildReviewRows", () => {
     expect(outline(build([file("a", { staged: "modified" })], ["a"], { a: read(diff("a", "staged"), diff("a", "unstaged")) }))).toBe("a side hunk line line side hunk line line gap");
   });
 
-  it("marks the edges of each block of code", () => {
+  it("marks the first row of each block of code", () => {
     const code = build([file("a")], ["a"], { a: read(diff("a", "unstaged")) }).filter((row) => row.kind === "code");
-    expect(code.map((row) => [row.first, row.last])).toEqual([[true, false], [false, false], [false, true]]);
+    expect(code.map((row) => row.first)).toEqual([true, false, false]);
   });
 
   it("counts the hunks of both sides of a file", () => {

@@ -7,9 +7,10 @@ import { Field } from "../components/Page";
 import { useSetCommitIdentity } from "../services/queries";
 import type { CommitContext, SigningMode } from "../services/types";
 import { countLines } from "./diffParts";
+import { ComposerFeedback, normalizeSummary } from "./ComposerFeedback";
 import { headlineLength } from "./message";
 import { describeStaged, summaryHint } from "./NowRow";
-import { SUMMARY_GUIDE, type CommitComposer } from "./useCommitComposer";
+import type { CommitComposer } from "./useCommitComposer";
 
 const SIGNED: Record<Exclude<SigningMode, "off">, string> = { gpg: "signed with GPG", ssh: "signed with SSH", x509: "signed with X.509" };
 
@@ -50,11 +51,12 @@ export function CommitForm({ repositoryId, composer, changedFiles, fields, onLea
           rows={1}
           data-length={headlineLength(draft.summary)}
           // A summary is one line for Git, however many it takes here.
-          onChange={(event) => composer.update({ summary: event.target.value.replace(/\s*\n\s*/g, " ") })}
+          onChange={(event) => composer.update({ summary: normalizeSummary(event.target.value) })}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
               event.preventDefault();
-              if (!event.nativeEvent.isComposing) fields.current.description?.focus();
+              fields.current.description?.focus();
             } else if (event.key === "Escape") {
               event.preventDefault();
               onLeave();
@@ -63,26 +65,7 @@ export function CommitForm({ repositoryId, composer, changedFiles, fields, onLea
           placeholder={summaryHint(composer, changedFiles > 0)}
           className="rg-headline block field-sizing-content max-h-[calc(3lh+8px)] w-full resize-none overflow-y-auto bg-transparent pb-2 text-fg outline-none"
         />
-        {(refused || length > SUMMARY_GUIDE || done !== null || mutation.isPending) && (
-          <p className="flex min-h-7 flex-wrap items-center gap-x-4">
-            {refused && (
-              <span role="alert" className="text-danger">
-                {reason}
-              </span>
-            )}
-            {length > SUMMARY_GUIDE && (
-              <span title={`Lists cut summaries off after about ${SUMMARY_GUIDE} characters`} className="rg-figures text-warning">
-                {length} characters
-              </span>
-            )}
-            {mutation.isPending && <span className="rg-late text-fg-muted">Committing…</span>}
-            {done !== null && (
-              <Button variant="text" title="Show this commit" onClick={() => onGoTo(done.oid)} className="rg-notice-anim -ml-2 text-success">
-                committed {done.oid.slice(0, 7)}
-              </Button>
-            )}
-          </p>
-        )}
+        <ComposerFeedback length={length} refused={refused} reason={reason} pending={mutation.isPending} done={done} onGoTo={onGoTo} />
       </div>
 
       <div className="min-w-0 pt-1">
@@ -95,7 +78,7 @@ export function CommitForm({ repositoryId, composer, changedFiles, fields, onLea
           rows={2}
           onChange={(event) => composer.update({ description: event.target.value })}
           onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
+            if (event.nativeEvent.isComposing || event.key !== "Escape") return;
             event.preventDefault();
             onLeave();
           }}

@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { FIELD } from "../components/Input";
 import { SegmentedControl, type SegmentOption } from "../components/SegmentedControl";
 import type { Language } from "../features/changes/highlight";
-import { alignTexts, linesOf, type SidePart, type SideRow } from "./conflictLines";
+import { CONTEXT_LINES, buildSideComparison, linesOf, type SideRow } from "./conflictLines";
 import type { BlockResolution, Choice, ConflictSegment, Segment } from "./conflicts";
 import { FoldButton, SideRows, type SideColumn } from "./SideLines";
 
@@ -22,20 +22,20 @@ const SPOKEN: Record<Choice, string> = {
   "both-reversed": "resolved with both, theirs first",
   custom: "resolved by hand",
 };
-/** Unchanged lines around a conflict; the rest is folded. */
-export const CONTEXT_LINES = 3;
 const MORE_LINES = 600;
 
 interface ConflictBlocksProps {
   segments: readonly Segment[];
   resolutions: ReadonlyMap<number, BlockResolution>;
   language: Language | null;
+  /** Incremented when the draft resets so expanded unchanged regions fold back down. */
+  resetKey?: number;
   onChoose: (index: number, choice: Choice) => void;
   onEdit: (index: number, text: string) => void;
 }
 
 /** The file from top to bottom, with a choice at every conflict. */
-export function ConflictBlocks({ segments, resolutions, language, onChoose, onEdit }: ConflictBlocksProps) {
+export function ConflictBlocks({ segments, resolutions, language, resetKey = 0, onChoose, onEdit }: ConflictBlocksProps) {
   const count: number = segments.filter((segment) => segment.kind === "conflict").length;
   const hasBase: boolean = segments.some((segment) => segment.kind === "conflict" && segment.base !== null);
   let conflict = -1;
@@ -46,7 +46,7 @@ export function ConflictBlocks({ segments, resolutions, language, onChoose, onEd
     const start: number = line;
     line += linesOf(segment.kind === "text" ? segment.text : segment.source).length;
     if (segment.kind === "text") {
-      return <Unchanged key={`text ${position}`} text={segment.text} language={language} leading={position > 0} trailing={position < segments.length - 1} open={open} />;
+      return <Unchanged key={`text ${position} ${resetKey}`} text={segment.text} language={language} leading={position > 0} trailing={position < segments.length - 1} open={open} />;
     }
     conflict += 1;
     const resolution: BlockResolution | undefined = resolutions.get(conflict);
@@ -84,19 +84,17 @@ interface BlockProps {
 }
 
 const Block = memo(function Block({ index, count, line, segment, hasBase, resolution, language, open, onChoose, onEdit }: BlockProps) {
-  const texts = useMemo(() => ({ ours: linesOf(segment.ours), theirs: linesOf(segment.theirs), base: segment.base === null ? null : linesOf(segment.base) }), [segment]);
-  const parts: SidePart[] = useMemo(() => {
-    const rows: SideRow[] = texts.base === null ? alignTexts(texts.ours, [texts.theirs]) : alignTexts(texts.base, [texts.ours, texts.theirs]);
-    return [{ kind: "shown", rows }];
-  }, [texts]);
+  const comparison = useMemo(() => buildSideComparison(segment, { fold: false }), [segment]);
   const choice: Choice | undefined = resolution?.choice;
-  const faded = (side: "ours" | "theirs"): boolean => choice === "custom" || (choice !== undefined && choice !== side && choice !== "both" && choice !== "both-reversed");
   const columns: SideColumn[] = useMemo(() => {
-    const ours: SideColumn = { side: "ours", cell: texts.base === null ? 0 : 1, lines: texts.ours, faded: faded("ours") };
-    const theirs: SideColumn = { side: "theirs", cell: texts.base === null ? 1 : 2, lines: texts.theirs, faded: faded("theirs") };
-    if (texts.base === null) return hasBase ? [ours, { side: "base", cell: 9, lines: [] }, theirs] : [ours, theirs];
-    return [ours, { side: "base", cell: 0, lines: texts.base, faded: choice !== undefined }, theirs];
-  }, [texts, hasBase, choice]);
+    const isFaded = (side: "ours" | "theirs" | "base"): boolean =>
+      side === "base" ? choice !== undefined : choice === "custom" || (choice !== undefined && choice !== side && choice !== "both" && choice !== "both-reversed");
+    const mapped: SideColumn[] = comparison.columns.map((column) => ({ ...column, faded: isFaded(column.side) }));
+    if (segment.base === null && hasBase) {
+      return [mapped[0] as SideColumn, { side: "base", cell: null, lines: [] }, mapped[1] as SideColumn];
+    }
+    return mapped;
+  }, [comparison.columns, segment.base, hasBase, choice]);
   // A click on "Edit" is followed by typing; with the arrow keys one only passes it.
   const pressed = useRef<boolean>(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -116,7 +114,7 @@ const Block = memo(function Block({ index, count, line, segment, hasBase, resolu
         aria-hidden
         className={`absolute top-[18px] left-[7px] flex size-[18px] items-center justify-center rounded-full ${choice === undefined ? "border-[3px] border-warning bg-canvas" : "bg-tick text-tick-contrast"}`}
       >
-        {choice !== undefined && <Check strokeWidth={3.5} className="size-3" />}
+        {choice !== undefined && <Check strokeWidth={3.5} className="rg-check-anim size-3" />}
       </span>
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <h3 className="rg-heading">
@@ -125,10 +123,19 @@ const Block = memo(function Block({ index, count, line, segment, hasBase, resolu
         </h3>
         <span className="rg-figures text-fg-muted">Line {line.toLocaleString("en")}</span>
         <span className="ml-auto" onClickCapture={() => void (pressed.current = true)}>
-          <SegmentedControl label={`Resolution for conflict ${index + 1}`} options={CHOICES} value={choice} onChange={(next: Choice) => onChoose(index, next)} />
+          <SegmentedControl
+            label={`Resolution for conflict ${index + 1}`}
+            options={CHOICES}
+            value={choice}
+            onChange={(next: Choice) => {
+              // Re-clicking the already selected choice will not re-run the choice effect.
+              if (next === choice) pressed.current = false;
+              onChoose(index, next);
+            }}
+          />
         </span>
       </div>
-      <SideRows parts={parts} columns={columns} language={language} numbers={false} />
+      <SideRows parts={comparison.parts} columns={columns} language={language} numbers={false} />
       {resolution?.choice === "custom" && (
         <textarea
           ref={field}

@@ -11,7 +11,7 @@ import type { InProgress, StatusSnapshot } from "../services/types";
 import { notify } from "../stores/notices";
 import { LOOSE_END, useWorkspace } from "../stores/workspace";
 
-export const OPERATION_NAMES: Record<Exclude<InProgress, "none">, string> = {
+const OPERATION_NAMES: Record<Exclude<InProgress, "none">, string> = {
   merging: "merge",
   rebasing: "rebase",
   cherry_picking: "cherry-pick",
@@ -34,7 +34,11 @@ export function OperationBanner({ repositoryId, status }: { repositoryId: number
   const resolved: readonly string[] = status.resolved ?? [];
   const merging: boolean = status.inProgress === "merging";
   // Git does not make a commit without a change.
-  const empty: boolean = (status.inProgress === "cherry_picking" || status.inProgress === "reverting") && conflicts === 0 && status.files.every((file) => file.staged === null);
+  const empty: boolean =
+    (status.inProgress === "cherry_picking" || status.inProgress === "reverting" || status.inProgress === "rebasing") &&
+    conflicts === 0 &&
+    status.files.every((file) => file.staged === null);
+  const hasUnstaged: boolean = status.files.some((file) => file.unstaged !== null);
   const run = (kind: "continue" | "skip"): void =>
     operation.mutate(
       { kind },
@@ -96,7 +100,7 @@ export function OperationBanner({ repositoryId, status }: { repositoryId: number
               </Button>
             )
           ) : (
-            <Button variant="primary" disabled={operation.isPending} onClick={() => run(empty ? "skip" : "continue")} className="ml-1">
+            <Button variant="primary" disabled={operation.isPending} onClick={() => (empty ? (hasUnstaged ? setAsking("skip") : run("skip")) : run("continue"))} className="ml-1">
               {empty ? "Skip this commit" : `Continue the ${name}`}
             </Button>
           )}
@@ -109,7 +113,10 @@ export function OperationBanner({ repositoryId, status }: { repositoryId: number
       )}
       {asking === "skip" && (
         <ConfirmDialog title="Skip this commit?" confirmLabel="Skip commit" destructive busy={operation.isPending} onCancel={() => setAsking(null)} onConfirm={() => run("skip")}>
-          <p>Git leaves this commit out of the {name} and goes on with the next one. What you did to resolve it so far is lost.</p>
+          <p>
+            Git leaves this commit out of the {name} and goes on with the next one. What you did to resolve it so far is lost.
+            {hasUnstaged ? " Unstaged changes are present in your working tree." : ""}
+          </p>
         </ConfirmDialog>
       )}
       {asking === "abort" && (

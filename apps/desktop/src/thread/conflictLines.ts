@@ -133,6 +133,65 @@ export function alignTexts(reference: readonly string[], sides: ReadonlyArray<re
 /** Rows in the order they are read; long stretches in which nothing differs are put aside. */
 export type SidePart = { kind: "shown" | "folded"; rows: readonly SideRow[] };
 
+/** Unchanged lines shown around a conflict or difference; the rest is folded. */
+export const CONTEXT_LINES = 3;
+
+export type SideName = "ours" | "base" | "theirs";
+
+/** Column metadata produced by `buildSideComparison`. */
+export interface ComparisonColumn {
+  side: SideName;
+  cell: number | null;
+  lines: readonly string[];
+}
+
+/**
+ * Aligns `ours` and `theirs` (with `base` when available) into rows and columns.
+ * Unchanged stretches are folded by default unless `fold: false` is passed.
+ */
+export function buildSideComparison(
+  { ours, theirs, base }: { ours: string; theirs: string; base: string | null },
+  options: { fold?: boolean; context?: number } = {},
+): { parts: SidePart[]; columns: ComparisonColumn[] } {
+  const oursLines: string[] = linesOf(ours);
+  const theirsLines: string[] = linesOf(theirs);
+  const fold: boolean = options.fold ?? true;
+  const context: number = options.context ?? CONTEXT_LINES;
+  if (base === null) {
+    const rows: SideRow[] = alignTexts(oursLines, [theirsLines]);
+    return {
+      parts: fold ? foldSame(rows, context) : [{ kind: "shown", rows }],
+      columns: [
+        { side: "ours", cell: 0, lines: oursLines },
+        { side: "theirs", cell: 1, lines: theirsLines },
+      ],
+    };
+  }
+  const baseLines: string[] = linesOf(base);
+  const rows: SideRow[] = alignTexts(baseLines, [oursLines, theirsLines]);
+  return {
+    parts: fold ? foldSame(rows, context) : [{ kind: "shown", rows }],
+    columns: [
+      { side: "ours", cell: 1, lines: oursLines },
+      { side: "base", cell: 0, lines: baseLines },
+      { side: "theirs", cell: 2, lines: theirsLines },
+    ],
+  };
+}
+
+/** Aligns the surviving side of a delete/modify conflict against the common base. */
+export function buildDeletedComparison(base: string, kept: "ours" | "theirs", text: string): { parts: SidePart[]; columns: ComparisonColumn[] } {
+  const before: string[] = linesOf(base);
+  const after: string[] = linesOf(text);
+  return {
+    parts: foldSame(alignTexts(before, [after]), CONTEXT_LINES),
+    columns: [
+      { side: "base", cell: 0, lines: before },
+      { side: kept, cell: 1, lines: after },
+    ],
+  };
+}
+
 /** `context` rows stay around everything that differs. */
 export function foldSame(rows: readonly SideRow[], context: number): SidePart[] {
   const parts: SidePart[] = [];

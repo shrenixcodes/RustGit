@@ -1,9 +1,9 @@
-import { memo, useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { scrollerAround, turnPage } from "../components/scroller";
 import { CHANGE_LABELS, splitPath } from "../features/changes/changeLabels";
 import type { ChangeKind } from "../services/types";
 import { countLines } from "./diffParts";
-import { Squares, type FileGroup } from "./fileGroups";
+import { FolderLabel, Squares, type FileGroup } from "./fileGroups";
 
 export interface ChangedFile {
   path: string;
@@ -30,19 +30,26 @@ interface FileIndexProps {
 /** The files of a commit by folder, beside their diffs: which one is being read, and the way to another. */
 export function FileIndex({ id, groups, current, onChoose, summary, more }: FileIndexProps) {
   const list = useRef<HTMLDivElement>(null);
+  const groupBox = useRef<HTMLDivElement>(null);
+  const [indicatorY, setIndicatorY] = useState<number | null>(null);
   const files: readonly ChangedFile[] = groups.flatMap((group) => group.files);
   const index: number = files.findIndex((file) => file.path === current);
   const entry = (at: number): string => `${id}-${at}`;
 
-  // The entry of the file that is being read stays in sight, however long the list is.
+  // Keep the active entry in sight and slide the selection rail without re-measuring on every render.
   useEffect(() => {
     const element: HTMLDivElement | null = list.current;
-    const chosen: HTMLElement | null = document.getElementById(entry(index));
-    if (element === null || chosen === null) return;
+    const chosen: HTMLElement | null = index < 0 ? null : document.getElementById(entry(index));
+    if (element === null || chosen === null) {
+      setIndicatorY(null);
+      return;
+    }
     const [frame, box] = [element.getBoundingClientRect(), chosen.getBoundingClientRect()];
     if (box.top < frame.top + box.height) element.scrollTop -= frame.top + box.height - box.top;
     else if (box.bottom > frame.bottom - box.height) element.scrollTop += box.bottom - frame.bottom + box.height;
-  });
+    const container: HTMLDivElement | null = groupBox.current;
+    if (container !== null) setIndicatorY(chosen.offsetTop + 6);
+  }, [id, index, files.length]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -59,14 +66,17 @@ export function FileIndex({ id, groups, current, onChoose, summary, more }: File
     <div ref={list} className="rg-index top-0 min-w-0 self-start overflow-x-hidden overflow-y-auto pb-4 pl-8 @max-[700px]/page:max-h-[40cqh] @min-[700px]/page:sticky @min-[700px]/page:-mr-3 @min-[700px]/page:max-h-[100cqh] @min-[700px]/page:pt-1">
       <p className="mb-1.5 text-balance text-fg-muted">{summary}</p>
       {files.length > 0 && (
-        <div role="listbox" aria-label="Changed files" tabIndex={0} aria-activedescendant={index < 0 ? undefined : entry(index)} onKeyDown={onKeyDown} className="group/files -ml-3 outline-none">
+        <div ref={groupBox} role="listbox" aria-label="Changed files" tabIndex={0} aria-activedescendant={index < 0 ? undefined : entry(index)} onKeyDown={onKeyDown} className="group/files rg-fade-anim relative -ml-3 outline-none">
+          {indicatorY !== null && (
+            <span
+              aria-hidden
+              style={{ transform: `translate3d(0, ${indicatorY}px, 0)` }}
+              className="pointer-events-none absolute top-0 left-0 z-10 h-[18px] w-0.5 rounded-full bg-accent transition-transform"
+            />
+          )}
           {groups.map(({ directory, files: inside }) => (
             <div key={directory} role="group" aria-label={directory === "" ? "At the top" : directory} className="mt-2.25 first:mt-0">
-              {directory !== "" && (
-                <p aria-hidden title={directory} dir="rtl" className="h-5.5 truncate pr-3 pl-3 text-left text-sm leading-[22px] text-fg-muted">
-                  <bdi dir="ltr">{directory}</bdi>
-                </p>
-              )}
+              {directory !== "" && <FolderLabel directory={directory} className="h-5.5 px-3" />}
               {inside.map((file) => (
                 <Entry key={file.path} id={entry(at++)} file={file} chosen={file.path === current} onChoose={onChoose} />
               ))}

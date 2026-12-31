@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
-import { motionDuration, wholePixelEasing } from "../styles/motion";
+import { motionDuration, motionEasing, wholePixelEasing } from "../styles/motion";
 import type { NodeId } from "../stores/workspace";
 
 /** More new commits than this do not glide: that is another history, not the next commit. */
@@ -33,5 +33,13 @@ export function useLanding(commits: RefObject<HTMLElement | null>, { view, rowHe
     if (duration === 0) return;
     const way: number = landed * rowHeight;
     element.animate({ transform: [`translateY(${-way}px)`, "translateY(0)"] }, { duration, easing: wholePixelEasing(duration)(way) });
+    // Fade in only the newly landed commit rows at the top of the list.
+    const fadeEasing: string = motionEasing();
+    for (const child of element.children) {
+      if (!(child instanceof HTMLElement) || typeof child.animate !== "function") continue;
+      if (Number.parseFloat(child.style.top) < way) {
+        child.animate({ opacity: [0, 1] }, { duration, easing: fadeEasing });
+      }
+    }
   }, [commits, view, rowHeight, first, indexById]);
 }

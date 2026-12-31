@@ -2,8 +2,8 @@ import { memo, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import type { ChangeKind, DiffHunk, DiffLine } from "../services/types";
 import { splitPath } from "../features/changes/changeLabels";
-import type { LineRef } from "../features/changes/diffModel";
-import type { Token } from "../features/changes/highlight";
+import type { CanvasRow, LineRef, WordRange } from "../features/changes/diffModel";
+import { tokensOf, type Language, type Token } from "../features/changes/highlight";
 
 const SIGN: Record<DiffLine["kind"], string> = { context: "", add: "+", delete: "−" };
 const SPOKEN: Record<DiffLine["kind"], string> = { context: "Unchanged", add: "Added", delete: "Removed" };
@@ -29,6 +29,18 @@ export function pieces(text: string, tokens: readonly Token[], from: number, to:
   return out;
 }
 
+/** Renders a single line of text with syntax tokens and optional word-level diff emphasis. */
+export function TokenizedLine({ text, tokens, words }: { text: string; tokens: readonly Token[]; words: WordRange | null }) {
+  if (words === null || words.start === words.end) return <>{pieces(text, tokens, 0, text.length)}</>;
+  return (
+    <>
+      {pieces(text, tokens, 0, words.start)}
+      <span className="rg-line-word">{pieces(text, tokens, words.start, words.end)}</span>
+      {pieces(text, tokens, words.end, text.length)}
+    </>
+  );
+}
+
 interface DiffTextProps {
   /** DOM id, for aria-activedescendant. */
   id?: string | undefined;
@@ -42,8 +54,20 @@ interface DiffTextProps {
   current?: boolean;
 }
 
-/** Which line numbers say something: a new file has no old lines, and nothing is left of a deleted one. */
-export const numbersOf = (hunk: DiffHunk): "both" | "old" | "new" => (hunk.oldLines === 0 ? "new" : hunk.newLines === 0 ? "old" : "both");
+/**
+ * Which line numbers say something: a new file has no old lines, and nothing is left of a deleted one.
+ * Passing all hunks of the file keeps pure-insertion and pure-deletion hunks aligned with modified neighbors.
+ */
+export const numbersOf = (hunk: DiffHunk, allHunks?: readonly DiffHunk[]): "both" | "old" | "new" => {
+  if (allHunks !== undefined && allHunks.length > 0) {
+    const hasOld: boolean = allHunks.some((candidate) => candidate.oldLines > 0);
+    const hasNew: boolean = allHunks.some((candidate) => candidate.newLines > 0);
+    if (hasOld && hasNew) return "both";
+    if (!hasOld && hasNew) return "new";
+    if (hasOld && !hasNew) return "old";
+  }
+  return hunk.oldLines === 0 ? "new" : hunk.newLines === 0 ? "old" : "both";
+};
 
 /** A line of a diff, the same wherever one is shown. What happened to it can be read from the sign and from the tint. */
 export const DiffText = memo(function DiffText({ id, refLine, tokens, numbers, chosen, current = false }: DiffTextProps) {
@@ -61,17 +85,45 @@ export const DiffText = memo(function DiffText({ id, refLine, tokens, numbers, c
       {numbers !== "old" && <span className="rg-line-number">{line.newLine}</span>}
       <span className="rg-line-sign">{SIGN[line.kind]}</span>
       <span data-selectable className="rg-line-text">
-        {words === null || words.start === words.end ? (
-          pieces(text, tokens, 0, text.length)
-        ) : (
-          <>
-            {pieces(text, tokens, 0, words.start)}
-            <span className="rg-line-word">{pieces(text, tokens, words.start, words.end)}</span>
-            {pieces(text, tokens, words.end, text.length)}
-          </>
-        )}
+        <TokenizedLine text={text} tokens={tokens} words={words} />
         {line.noNewlineAtEnd && <span className="ml-3 font-sans text-xs text-fg-muted select-none">no line break at the end</span>}
       </span>
+    </div>
+  );
+});
+
+interface DiffRowCellsProps {
+  /** DOM id attached to whichever line cell is currently active. */
+  id?: string | undefined;
+  hunk: DiffHunk;
+  row: Extract<CanvasRow, { kind: "line" | "split" }>;
+  language: Language | null;
+  numbers: "both" | "old" | "new";
+  chosen?: ReadonlySet<number> | undefined;
+  selectable?: boolean;
+  currentLine?: number | null;
+}
+
+/** Shared renderer for unified and split diff code rows in both review and read-only views. */
+export const DiffRowCells = memo(function DiffRowCells({ id, hunk, row, language, numbers, chosen, selectable = false, currentLine = null }: DiffRowCellsProps) {
+  const cell = (ref: LineRef | null, sideNumbers: "both" | "old" | "new") =>
+    ref === null ? (
+      <div className="rg-line" />
+    ) : (
+      <DiffText
+        id={currentLine === ref.lineIndex ? id : undefined}
+        refLine={ref}
+        tokens={tokensOf(hunk, ref.lineIndex, language)}
+        numbers={sideNumbers}
+        chosen={selectable && ref.line.kind !== "context" ? chosen?.has(ref.lineIndex) === true : undefined}
+        current={currentLine === ref.lineIndex}
+      />
+    );
+  if (row.kind === "line") return cell(row, numbers);
+  return (
+    <div className="grid grid-cols-2 divide-x divide-divider">
+      {cell(row.left, "old")}
+      {cell(row.right, "new")}
     </div>
   );
 });

@@ -5,8 +5,9 @@ import { NextCommit } from "../features/history/GraphCell";
 import type { StatusSnapshot } from "../services/types";
 import { LOOSE_END } from "../stores/workspace";
 import { rowTone } from "./CommitRow";
+import { ComposerFeedback, normalizeSummary } from "./ComposerFeedback";
 import { focusThread } from "./focusThread";
-import { SUMMARY_GUIDE, type CommitComposer } from "./useCommitComposer";
+import type { CommitComposer } from "./useCommitComposer";
 
 interface NowRowProps {
   /** DOM id, for aria-activedescendant. */
@@ -82,12 +83,13 @@ export function NowRow({ id, count, height, laneWidth, contentLeft, linked, focu
             ref={summaryInput}
             value={draft.summary}
             onFocus={onFocusRow}
-            onChange={(event) => composer.update({ summary: event.target.value })}
+            onChange={(event) => composer.update({ summary: normalizeSummary(event.target.value) })}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 if (event.ctrlKey || event.metaKey) composer.submit();
-                else if (!event.nativeEvent.isComposing) onNext();
+                else onNext();
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 focusThread();
@@ -97,22 +99,7 @@ export function NowRow({ id, count, height, laneWidth, contentLeft, linked, focu
             className="rg-next-title h-9 w-full bg-transparent text-ellipsis text-fg outline-none"
           />
         </label>
-        {length > SUMMARY_GUIDE && (
-          <span title={`Lists cut summaries off after about ${SUMMARY_GUIDE} characters`} className="rg-figures shrink-0 text-warning">
-            {length}
-          </span>
-        )}
-        {refused && (
-          <span role="alert" className="shrink-0 text-danger">
-            {reason}
-          </span>
-        )}
-        {mutation.isPending && <span className="rg-late shrink-0 text-fg-muted">Committing…</span>}
-        {done !== null && (
-          <Button variant="text" title="Show this commit" onClick={() => onGoTo(done.oid)} className="rg-notice-anim -mx-2 text-success">
-            committed {done.oid.slice(0, 7)}
-          </Button>
-        )}
+        <ComposerFeedback length={length} refused={refused} reason={reason} pending={mutation.isPending} done={done} onGoTo={onGoTo} compact />
         <span role="status" className="sr-only">
           {done === null ? "" : `Committed ${done.summary}`}
         </span>

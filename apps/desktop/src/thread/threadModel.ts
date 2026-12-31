@@ -29,6 +29,8 @@ export interface ThreadModel {
   loaded: number;
   /** Row of the commit that is checked out; -1 when it is not shown. */
   headIndex: number;
+  /** Whether the underlying loaded history contains `oid`, even if the map hides it. */
+  hasOid: (oid: string) => boolean;
   nodeFor: (oid: string) => NodeId;
   /** The same commit in the other view. The map leaves out plain commits: the next one below stands for them. */
   counterpartOf: (node: NodeId) => NodeId | null;
@@ -80,6 +82,7 @@ export function useThreadModel({ pages, refs, head, headOid, map, searching }: T
       lanes,
       loaded: history.commits.length,
       headIndex: headOid === null ? -1 : (indexById.get(nodeFor(headOid)) ?? -1),
+      hasOid: (oid) => history.indexByOid.has(oid),
       nodeFor,
       counterpartOf: (node) => {
         const oid: string | null = oidOf(node);

@@ -69,7 +69,8 @@ export function useReviewDiffs(repositoryId: number, files: readonly FileStatus[
         map.set(path, { diffs: previous, loading: false, error, held: true });
         continue;
       }
-      if (!loading && error === null) complete.current.set(path, read);
+      if (error !== null) complete.current.delete(path);
+      else if (!loading) complete.current.set(path, read);
       map.set(path, { diffs: read, loading, error, held: false });
     }
     for (const path of complete.current.keys()) if (!map.has(path)) complete.current.delete(path);

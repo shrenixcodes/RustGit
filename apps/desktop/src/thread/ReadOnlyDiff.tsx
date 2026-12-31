@@ -4,10 +4,10 @@ import { Button } from "../components/Button";
 import { ErrorNotice } from "../components/ErrorNotice";
 import type { IpcError } from "../services/ipc";
 import type { DiffHunk, FileDiff } from "../services/types";
-import { buildCanvasRows, type CanvasRow, type LineRef } from "../features/changes/diffModel";
-import { languageOf, tokensOf, type Language } from "../features/changes/highlight";
+import { buildCanvasRows, type CanvasRow } from "../features/changes/diffModel";
+import { languageOf, type Language } from "../features/changes/highlight";
 import { useUi } from "../stores/ui";
-import { DiffText, HunkTitle, hunkContext, numbersOf } from "./diffParts";
+import { DiffRowCells, HunkTitle, hunkContext, numbersOf } from "./diffParts";
 
 export const FIRST_LINES = 250;
 const MORE_LINES = 500;
@@ -31,12 +31,10 @@ export function ReadOnlyDiff({ diff, height }: { diff: UseQueryResult<FileDiff, 
 
   const language: Language | null = languageOf(data?.path ?? "");
   const hunks: readonly DiffHunk[] = data?.hunks ?? [];
-  const text = (ref: LineRef | null, hunkIndex: number, numbers: "both" | "old" | "new") =>
-    ref === null ? <div className="rg-line" /> : <DiffText refLine={ref} tokens={tokensOf(hunks[hunkIndex] as DiffHunk, ref.lineIndex, language)} numbers={numbers} />;
   const more: number = rows.length - limit;
 
   return (
-    <div>
+    <div className="rg-fade-anim">
       <div className="rg-code">
         {rows.slice(0, limit).map((row, index) => {
           switch (row.kind) {
@@ -55,14 +53,14 @@ export function ReadOnlyDiff({ diff, height }: { diff: UseQueryResult<FileDiff, 
                 </div>
               );
             case "line":
-              return <div key={index}>{text(row, row.hunkIndex, numbersOf(hunks[row.hunkIndex] as DiffHunk))}</div>;
-            case "split":
+            case "split": {
+              const rowHunk = hunks[row.hunkIndex] as DiffHunk;
               return (
-                <div key={index} className="grid grid-cols-2 divide-x divide-divider">
-                  {text(row.left, row.hunkIndex, "old")}
-                  {text(row.right, row.hunkIndex, "new")}
+                <div key={index}>
+                  <DiffRowCells hunk={rowHunk} row={row} language={language} numbers={numbersOf(rowHunk, hunks)} />
                 </div>
               );
+            }
             default:
               return null;
           }

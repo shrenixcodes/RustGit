@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ArrowUp } from "lucide-react";
 import { isTextInput } from "../app/shortcuts";
 import { KEYBOARD_HOME } from "../app/useKeyboardHome";
 import { Button } from "../components/Button";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
-import { scrollerIn, turnPage } from "../components/scroller";
 import { ContextMenu, type ContextMenuAt } from "../components/Menu";
+import { scrollerIn, turnPage } from "../components/scroller";
 import type { GraphRow } from "../features/history/graphLayout";
 import { MAX_DRAWN_LANES, contentLeftFor, laneWidthFor } from "../features/history/lines";
 import { isCurrent } from "../features/history/RefNames";
-import { useLogPages, usePrefetchCommit, useRefs, useRepositoryStatus, type LogFilters } from "../services/queries";
 import type { IpcError } from "../services/ipc";
+import { useLogPages, usePrefetchCommit, useRefs, useRepositoryStatus, type LogFilters } from "../services/queries";
 import type { HeadState, LogPage, RefEntry, StatusSnapshot } from "../services/types";
 import { askGit } from "../stores/gitAction";
-import { notify } from "../stores/notices";
 import { leadFor, rowHeightFor, usePreferences } from "../stores/preferences";
-import { useUi, type DayBounds } from "../stores/ui";
+import { useUi } from "../stores/ui";
 import { LOOSE_END, oidOf, useWorkspace, type NodeId } from "../stores/workspace";
 import { BranchesHere } from "./BranchesHere";
+import type { MessageFields } from "./CommitForm";
 import { CommitPage } from "./CommitPage";
 import { CommitRow } from "./CommitRow";
 import { commitItems } from "./commitItems";
@@ -27,16 +27,18 @@ import { THREAD_ID } from "./focusThread";
 import { NowRow } from "./NowRow";
 import { OpenPage } from "./OpenPage";
 import { OperationBanner } from "./OperationBanner";
-import { ReviewStream, type MessageFields } from "./ReviewStream";
+import { ReviewStream } from "./ReviewStream";
 import { parseThreadSearch } from "./searchQuery";
+import { ThreadEnd } from "./ThreadEnd";
 import { useThreadModel, type ThreadModel, type ThreadRowModel } from "./threadModel";
-import { computeThreadWindow, rowTop, useThreadWindow } from "./threadWindow";
+import { rowTop, useThreadWindow } from "./threadWindow";
 import { useCommitComposer, type CommitComposer } from "./useCommitComposer";
+import { useComposerTriggers } from "./useComposerTriggers";
 import { useLanding } from "./useLanding";
+import { isWithinDay, useThreadReveal } from "./useThreadReveal";
+import { useThreadScrollAnchor } from "./useThreadScrollAnchor";
 
 const SEARCH_DEBOUNCE_MS = 300;
-/** Loading pages to reveal a commit stops after this many commits. */
-export const REVEAL_LIMIT = 20_000;
 /** On the map, history is read further ahead so forks and merges have context. */
 const MAP_PREFETCH = 900;
 /** Left edge of the text when there are no lines beside it. */
@@ -117,6 +119,15 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   const summaryInput = useRef<HTMLInputElement>(null);
   const message = useRef<MessageFields>({ summary: null, description: null });
 
+  /** Opened with the keyboard, the changes take it over at once. */
+  const byKeyboard = useRef<boolean>(false);
+  /** Somebody goes from commit to commit, and what they pass by is not worth reading from Git. */
+  const [passing, setPassing] = useState<boolean>(false);
+  const resetByKeyboard = useCallback((): void => {
+    byKeyboard.current = false;
+    setPassing(false);
+  }, []);
+
   const [debounced, setDebounced] = useState<string>(search.trim());
   useEffect(() => {
     const timer: number = window.setTimeout(() => setDebounced(search.trim()), SEARCH_DEBOUNCE_MS);
@@ -148,20 +159,43 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   // Nothing is left to look at after a commit that took everything, or when a merge is over: the history comes back, with what is new on top.
   const committed = composer.done;
   useEffect(() => {
-    if (committed !== null && committed.status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) unfold(null);
-  }, [committed, unfold]);
+    if (committed !== null && committed.status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) {
+      resetByKeyboard();
+      unfold(null);
+    }
+  }, [committed, unfold, resetByKeyboard]);
   const underWay = useRef<boolean>(status.inProgress !== "none");
   useEffect(() => {
     const over: boolean = underWay.current && status.inProgress === "none";
     underWay.current = status.inProgress !== "none";
-    if (over && status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) unfold(null);
-  }, [status, unfold]);
+    if (over && status.files.length === 0 && useWorkspace.getState().unfolded === LOOSE_END) {
+      resetByKeyboard();
+      unfold(null);
+    }
+  }, [status, unfold, resetByKeyboard]);
 
   // What went wrong with a commit is explained beside the changes.
   const needsAnswer: boolean = composer.mutation.error !== null || (composer.refused && composer.identityMissing);
   useEffect(() => {
-    if (needsAnswer) unfold(LOOSE_END);
-  }, [needsAnswer, unfold]);
+    if (needsAnswer) {
+      resetByKeyboard();
+      unfold(LOOSE_END);
+    }
+  }, [needsAnswer, unfold, resetByKeyboard]);
+
+  // Return focus to the thread when an open page auto-closes (commit, finished operation, disappeared commit),
+  // without stealing focus from inputs outside the thread stage (such as search).
+  const wasUnfolded = useRef<NodeId | null>(unfolded);
+  useEffect(() => {
+    const closed: boolean = wasUnfolded.current !== null && unfolded === null;
+    wasUnfolded.current = unfolded;
+    if (!closed) return;
+    byKeyboard.current = false;
+    const active: Element | null = document.activeElement;
+    if (active === null || active === document.body || stage.current?.contains(active) === true) {
+      container.current?.focus({ preventScroll: true });
+    }
+  }, [unfolded]);
 
   const { start, end, totalHeight, viewport, ensureVisible, scrollBy } = useThreadWindow(container, rows.length, rowHeight, lead);
 
@@ -181,11 +215,6 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
     container.current.focus({ preventScroll: true });
   };
 
-  // Reveal: page in history until a requested commit is loaded (bounded).
-  const [reveal, setReveal] = useState<{ oid: string; open: boolean; day?: DayBounds | undefined } | null>(null);
-  /** The day whose commits are marked, until somebody goes on to another one. */
-  const [marked, setMarked] = useState<DayBounds | null>(null);
-
   // What is open. It stays open while its row is looked for, after a search for example.
   const unfoldedIndex: number = unfolded === null ? -1 : (indexById.get(unfolded) ?? -1);
   const found: ThreadRowModel | undefined = rows[unfoldedIndex];
@@ -193,120 +222,53 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   if (found !== undefined && found !== lastOpen) setLastOpen(found);
   const open: ThreadRowModel | undefined = found ?? (unfolded !== null && lastOpen?.id === unfolded ? lastOpen : undefined);
 
-  // After switching between history and map, keep the same commit open when the
-  // other view shows it too; otherwise close what is not there any more.
-  const wasSearching = useRef<boolean>(searching);
-  useEffect(() => {
-    if (unfolded === null || unfoldedIndex >= 0 || loaded === 0 || reveal !== null || wasSearching.current !== searching) return;
-    const oid: string | null = oidOf(unfolded);
-    const same: NodeId | null = oid === null ? null : model.nodeFor(oid);
-    unfold(same !== null && indexById.has(same) ? same : null);
-  }, [unfolded, unfoldedIndex, loaded, reveal, searching, indexById, model, unfold]);
-  useEffect(() => {
-    if (focus === null || indexById.has(focus) || loaded === 0) return;
-    const counterpart: NodeId | null = model.counterpartOf(focus);
-    if (counterpart !== null) setFocus(counterpart);
-  }, [focus, indexById, loaded, model, setFocus]);
-  // Whoever searches wants to see what is found, and once the search is gone, that among its neighbours.
-  useEffect(() => {
-    const before: boolean = wasSearching.current;
-    wasSearching.current = searching;
-    if (before === searching) return;
-    if (searching) {
-      unfold(null);
-      return;
-    }
-    const oid: string | null = oidOf(unfolded ?? focus);
-    if (oid !== null) setReveal((current) => current ?? { oid, open: unfolded !== null });
-  }, [searching, focus, unfolded, unfold]);
-
+  const focusIndex: number = focus === null ? -1 : (indexById.get(focus) ?? -1);
   const view: string = `${zoom} ${debounced}`;
-  // What a search finds is read from the top.
-  const shownView = useRef<string>(view);
-  useLayoutEffect(() => {
-    if (shownView.current === view) return;
-    shownView.current = view;
-    if (searching && container.current !== null) container.current.scrollTop = 0;
-  }, [view, searching]);
+  const { hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = log;
+
+  const { marked } = useThreadReveal({
+    container,
+    model,
+    rows,
+    indexById,
+    loaded,
+    headOid,
+    zoom,
+    map,
+    searching,
+    search,
+    debounced,
+    focus,
+    focusIndex,
+    unfolded,
+    unfoldedIndex,
+    rowHeight,
+    lead,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    fetchNextPage,
+    setDebounced,
+    setFocus,
+    unfold,
+    scrollBy,
+    onProgrammaticUnfold: resetByKeyboard,
+  });
 
   // A commit that lands on top glides in. Commits that arrive above the rows on screen do not move them.
   const commits = useRef<HTMLDivElement>(null);
   useLanding(commits, { view, rowHeight, first: rows[searching ? 0 : 1]?.id ?? null, indexById });
-  const lastRows = useRef({ rows, view });
-  useLayoutEffect(() => {
-    const before = lastRows.current;
-    lastRows.current = { rows, view };
-    const scrollTop: number = container.current?.scrollTop ?? 0;
-    if (before.rows === rows || before.view !== view || scrollTop < rowHeight + lead) return;
-    const first: number = computeThreadWindow(before.rows.length, rowHeight, scrollTop, 0, 0, lead).start;
-    const index: number | undefined = indexById.get(before.rows[first]?.id ?? "");
-    if (index !== undefined) scrollBy((index - first) * rowHeight);
-  }, [rows, view, indexById, rowHeight, lead, scrollBy]);
-
-  // The focused row comes into sight when the focus moves and when it opens, but never against someone who has scrolled since.
-  const focusIndex: number = focus === null ? -1 : (indexById.get(focus) ?? -1);
-  const last = useRef<{ focus: NodeId | null; unfolded: NodeId | null; view: string }>({ focus: null, unfolded: null, view });
-  useLayoutEffect(() => {
-    const before = last.current;
-    last.current = { focus, unfolded, view };
-    if (focusIndex < 0 || (focus === before.focus && view === before.view && (unfolded === before.unfolded || unfolded === null))) return;
-    ensureVisible(focusIndex);
-  }, [focus, unfolded, view, focusIndex, ensureVisible]);
-
-  // The activity list takes its height from the history: a focused row that was in sight stays in sight.
-  const lastViewport = useRef<number>(viewport);
-  useLayoutEffect(() => {
-    const top: number = rowTop(focusIndex, rowHeight, lead) - (container.current?.scrollTop ?? 0);
-    if (viewport < lastViewport.current && focusIndex >= 0 && top >= 0 && top < lastViewport.current) ensureVisible(focusIndex);
-    lastViewport.current = viewport;
-  }, [viewport, focusIndex, rowHeight, lead, ensureVisible]);
+  useThreadScrollAnchor({ container, rows, indexById, view, searching, rowHeight, lead, viewport, focus, focusIndex, unfolded, ensureVisible, scrollBy });
 
   // The commit the focus rests on is read ahead, so that it opens complete.
   usePrefetchCommit(repositoryId, focus === null ? null : oidOf(focus));
 
   // Page in history as the end approaches (further ahead on the map).
-  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = log;
   useEffect(() => {
     const wantMore: boolean = end >= rows.length - 60 || (map && loaded < MAP_PREFETCH);
     if (wantMore && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [end, rows.length, map, loaded, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
-
-  useEffect(() => {
-    if (reveal === null || debounced !== search.trim()) return;
-    const node: NodeId = model.nodeFor(reveal.oid);
-    if (indexById.has(node)) {
-      if (reveal.open) {
-        setPassing(false);
-        unfold(node);
-      } else setFocus(node);
-      if (reveal.day !== undefined) {
-        setMarked(reveal.day);
-        // The day begins at the top, below one row of what came after it.
-        scrollBy(rowTop(indexById.get(node) as number, rowHeight, lead) - rowHeight - (container.current?.scrollTop ?? 0));
-      }
-      setReveal(null);
-    } else if (hasNextPage && loaded < REVEAL_LIMIT && !isFetchNextPageError) {
-      if (!isFetchingNextPage) void fetchNextPage();
-    } else if (!log.isFetching) {
-      notify(`${reveal.oid.slice(0, 7)} is not among the first ${loaded.toLocaleString("en")} commits.`, { tone: "attention" });
-      setReveal(null);
-    }
-  }, [reveal, debounced, search, model, indexById, hasNextPage, loaded, isFetchingNextPage, isFetchNextPageError, fetchNextPage, log.isFetching, setFocus, unfold, rowHeight, lead, scrollBy]);
-  // Asked for here or elsewhere. Neither the map nor search results show every commit.
-  const asked = useUi((state) => state.reveal);
-  useEffect(() => {
-    if (asked === null) return;
-    usePreferences.getState().setZoom(asked.on);
-    setDebounced("");
-    if (asked.day !== undefined) unfold(null);
-    setReveal({ oid: asked.oid, open: asked.day === undefined, day: asked.day });
-    useUi.setState({ reveal: null });
-  }, [asked, unfold]);
-  const focused: ThreadRowModel | undefined = rows[focusIndex];
-  const strayed: boolean = marked !== null && !(focused?.kind === "commit" && isWithin(focused.commit.authorTime, marked));
-  useEffect(() => {
-    if (strayed) setMarked(null);
-  }, [strayed]);
 
   // A repository that was just opened has the keyboard, unless something else has.
   useEffect(() => {
@@ -314,65 +276,26 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
     if (document.activeElement === null || document.activeElement === document.body) container.current?.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
   }, []);
 
-  // Moves the keyboard to where the next commit is written: into its page when one is open, otherwise into the first
-  // row, which has to be drawn first when somebody is far down in the history.
-  const [writeNext, setWriteNext] = useState<keyof MessageFields | null>(null);
-  useEffect(() => {
-    if (writeNext === null) return;
-    const field: HTMLElement | null = unfolded === LOOSE_END ? message.current[writeNext] : unfolded === null ? summaryInput.current : null;
-    if (field === null) return;
-    field.focus();
-    setWriteNext(null);
+  const firstMounted: boolean = start === 0 && rows[0]?.kind === "now";
+  const { startWriting, setWriteNext } = useComposerTriggers({
+    composer,
+    status,
+    unfolded,
+    firstMounted,
+    message,
+    summaryInput,
+    setSearch,
+    setDebounced,
+    setFocus,
+    unfold,
+    onProgrammaticUnfold: resetByKeyboard,
   });
-  const startWriting = useCallback(
-    (page: boolean = useWorkspace.getState().unfolded !== null): void => {
-      // Among search results there is no place for it.
-      setSearch("");
-      setDebounced("");
-      if (page) unfold(LOOSE_END);
-      else setFocus(LOOSE_END);
-      setWriteNext("summary");
-    },
-    [setSearch, setFocus, unfold],
-  );
 
-  const request = useUi((state) => state.commitRequest);
-  const answered = useRef<number>(request.at);
-  useEffect(() => {
-    if (request.at === answered.current) return;
-    answered.current = request.at;
-    if (request.amend && !composer.amending) composer.toggleAmend(true);
-    startWriting();
-  }, [request, composer, startWriting]);
-
-  // The key for the next commit: it commits, or shows what is missing.
-  const pressed = useUi((state) => state.commitPress);
-  const heard = useRef<number>(pressed);
-  useEffect(() => {
-    if (pressed === heard.current) return;
-    heard.current = pressed;
-    const written: boolean = composer.draft.summary.trim() !== "";
-    const conflicts: boolean = status.files.some((file) => file.conflicted);
-    if (composer.canCommit || status.files.length === 0 || (written && !conflicts)) {
-      // Far down in the history nobody would see what came of it.
-      if (unfolded === null) setFocus(LOOSE_END);
-      composer.submit();
-    } else if (conflicts) unfold(LOOSE_END);
-    else {
-      // The second time it says what is missing.
-      if (unfolded === LOOSE_END) composer.submit();
-      startWriting(true);
-    }
-  }, [pressed, composer, status, unfolded, startWriting, setFocus, unfold]);
-
-  /** Opened with the keyboard, the changes take it over at once. */
-  const byKeyboard = useRef<boolean>(false);
-  /** Somebody goes from commit to commit, and what they pass by is not worth reading from Git. */
-  const [passing, setPassing] = useState<boolean>(false);
   const close = useCallback((): void => {
+    resetByKeyboard();
     unfold(null);
     container.current?.focus({ preventScroll: true });
-  }, [unfold]);
+  }, [unfold, resetByKeyboard]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     // Copying, zooming and the like are not for the history, and keys in the field of the first row belong to it.
@@ -425,6 +348,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
       case "ArrowLeft":
       case "Escape":
         if (unfolded === null) return;
+        resetByKeyboard();
         unfold(null);
         break;
       case "c":
@@ -447,11 +371,10 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
 
   const onRowClick = useCallback(
     (node: NodeId): void => {
-      byKeyboard.current = false;
-      setPassing(false);
+      resetByKeyboard();
       toggleUnfold(node);
     },
-    [toggleUnfold],
+    [toggleUnfold, resetByKeyboard],
   );
 
   const [menu, setMenu] = useState<ContextMenuAt | null>(null);
@@ -489,6 +412,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   };
   /** Where the page begins that lies over the rows. */
   const pageLeft: number = searching ? FOUND_WIDTH : contentLeft;
+  const showBackToTop: boolean = scrolledDown && open === undefined;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -514,7 +438,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
             className={`group/tree relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [scrollbar-gutter:stable] ${open !== undefined && !searching ? "rg-rail" : ""}`}
           >
             <div className="relative" style={{ height: totalHeight }}>
-              {start === 0 && rows[0]?.kind === "now" && (
+              {firstMounted && (
                 <NowRow
                   id={domId(LOOSE_END)}
                   count={rows.length}
@@ -543,12 +467,14 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
                   {rows.slice(start, end).map((row, offset) => {
                     const index: number = start + offset;
                     if (row.kind === "now") return null;
+                    const docTop: number = rowTop(index, rowHeight, lead);
                     return (
                       <CommitRow
                         key={row.id}
                         id={domId(row.id)}
                         node={row.id}
-                        top={rowTop(index, rowHeight, lead) - firstHeight}
+                        top={docTop - firstHeight}
+                        graphTop={docTop}
                         height={rowHeight}
                         position={index + 1}
                         count={rows.length}
@@ -567,7 +493,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
                         narrow={searching && open !== undefined}
                         covered={open !== undefined && !searching}
                         focused={focus === row.id}
-                        marked={marked !== null && isWithin(row.commit.authorTime, marked)}
+                        marked={marked !== null && isWithinDay(row.commit.authorTime, marked)}
                         unfolded={unfolded === row.id}
                         onToggle={onRowClick}
                       />
@@ -577,7 +503,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
               </div>
             </div>
             <div inert={open !== undefined && !searching} className="pr-5 pb-6" style={{ paddingLeft: contentLeft }}>
-              <End
+              <ThreadEnd
                 state={log.isPending ? "reading" : log.isError && loaded === 0 ? "failed" : isFetchNextPageError ? "stuck" : loaded === 0 ? (searching ? "no match" : "empty") : log.hasNextPage ? "more" : "all"}
                 error={log.error}
                 shallow={!searching && log.data?.pages.at(-1)?.shallow === true}
@@ -611,17 +537,18 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
           </OpenPage>
         )}
 
-        {scrolledDown && open === undefined && (
-          <button
-            type="button"
-            onClick={scrollToTop}
-            aria-label="Back to top"
-            title="Back to top"
-            className="rg-key rg-notice-anim absolute right-6 bottom-4 z-20 flex h-7.5 w-8.5 items-center justify-center rounded-lg"
-          >
-            <ArrowUp aria-hidden strokeWidth={2} className="size-4" />
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={scrollToTop}
+          aria-label="Back to top"
+          title="Back to top"
+          aria-hidden={!showBackToTop || undefined}
+          tabIndex={showBackToTop ? 0 : -1}
+          style={{ transform: showBackToTop ? "translate3d(0, 0, 0)" : "translate3d(0, 6px, 0)" }}
+          className={`rg-key absolute right-6 bottom-4 z-20 flex h-7.5 w-8.5 items-center justify-center rounded-lg transition-[opacity,transform] ${showBackToTop ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          <ArrowUp aria-hidden strokeWidth={2} className="size-4" />
+        </button>
       </div>
       {composer.stageAllAsked !== null && (
         <ConfirmDialog
@@ -639,8 +566,6 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   );
 }
 
-const isWithin = (seconds: number, { start, end }: DayBounds): boolean => seconds >= start && seconds < end;
-
 /** Into the page that is open: to its files or, when it has none, to what scrolls. */
 function enterPage(stage: HTMLElement | null): void {
   const page: HTMLElement | null = stage?.querySelector("section") ?? null;
@@ -655,42 +580,4 @@ function describeMatches(count: number, more: boolean): string {
 
 function domId(node: NodeId): string {
   return `node-${node.replace(/[^a-z0-9]/gi, "-")}`;
-}
-
-interface EndProps {
-  state: "reading" | "failed" | "stuck" | "no match" | "empty" | "more" | "all";
-  error: Parameters<typeof ErrorNotice>[0]["error"] | null;
-  shallow: boolean;
-  onRetry: () => void;
-  onClear: () => void;
-}
-
-/** What comes after the last row. */
-function End({ state, error, shallow, onRetry, onClear }: EndProps) {
-  switch (state) {
-    case "reading":
-      return <p className="rg-late py-2 text-fg-muted">Reading the history…</p>;
-    case "failed":
-      return error === null ? null : <ErrorNotice title="Could not read the history" error={error} actions={<Button onClick={onRetry}>Try again</Button>} />;
-    case "stuck":
-      return error === null ? null : <ErrorNotice title="Could not read further back" error={error} actions={<Button onClick={onRetry}>Try again</Button>} />;
-    case "no match":
-      return (
-        <div className="py-4">
-          <p className="rg-title">No commit matches</p>
-          <p className="mt-1 max-w-[64ch] text-fg-secondary">
-            Every word has to be in the commit message. You can also type a commit id, or narrow the search with author:ada, branch:main, since:2026-01-31 or until:2026-02-28.
-          </p>
-          <Button className="mt-4" onClick={onClear}>
-            Clear search
-          </Button>
-        </div>
-      );
-    case "empty":
-      return <p className="py-2 text-fg-muted">No commits yet. The first one starts the history.</p>;
-    case "more":
-      return <p className="rg-late py-2 text-fg-muted">Reading further back…</p>;
-    case "all":
-      return shallow ? <p className="py-2 text-fg-muted">The history goes further back, but this copy was made without the older commits.</p> : null;
-  }
 }

@@ -120,14 +120,18 @@ function readBlock(all: readonly string[], start: number, size: number, sides: S
     theirsLabel: label(end, ">"),
     source: text(start, end + 1),
   });
-  const candidates: ConflictSegment[] = [
-    ...bases.flatMap((base) => separators.filter((separator) => separator > base).map((separator) => split(base, separator))),
-    ...separators.map((separator) => split(null, separator)),
-  ];
-  const usual: ConflictSegment = candidates[0] as ConflictSegment;
-  if (separators.length === 1 || sides.ours === null || sides.theirs === null) return { segment: usual, next: end + 1 };
-  const fitting: ConflictSegment | undefined = candidates.find((candidate) => occursIn(candidate.ours, sides.ours) && occursIn(candidate.theirs, sides.theirs));
-  return fitting === undefined ? null : { segment: fitting, next: end + 1 };
+  const diff3Candidates: ConflictSegment[] = bases.flatMap((base) => separators.filter((separator) => separator > base).map((separator) => split(base, separator)));
+  const twoWayCandidates: ConflictSegment[] = separators.map((separator) => split(null, separator));
+  const usual: ConflictSegment = diff3Candidates[0] ?? (twoWayCandidates[0] as ConflictSegment);
+  if ((diff3Candidates.length === 0 && twoWayCandidates.length === 1) || sides.ours === null || sides.theirs === null) {
+    return { segment: usual, next: end + 1 };
+  }
+  // Check 2-way splits first so literal "|||||||" lines inside `ours` are not misread as diff3 base markers.
+  const fitting: ConflictSegment | undefined = [...twoWayCandidates, ...diff3Candidates].find(
+    (candidate) => occursIn(candidate.ours, sides.ours) && occursIn(candidate.theirs, sides.theirs),
+  );
+  if (fitting !== undefined) return { segment: fitting, next: end + 1 };
+  return separators.length === 1 ? { segment: usual, next: end + 1 } : null;
 }
 
 /** Git ends the last line of a part with a line break, also when the file has none. */
@@ -177,7 +181,9 @@ export function sameConflicts(one: readonly Segment[], other: readonly Segment[]
     one.length === other.length &&
     one.every((segment, index) => {
       const counterpart: Segment | undefined = other[index];
-      if (segment.kind === "conflict") return counterpart?.kind === "conflict" && segment.ours === counterpart.ours && segment.theirs === counterpart.theirs;
+      if (segment.kind === "conflict") {
+        return counterpart?.kind === "conflict" && segment.ours === counterpart.ours && segment.base === counterpart.base && segment.theirs === counterpart.theirs;
+      }
       return counterpart?.kind === "text" && segment.text === counterpart.text;
     })
   );

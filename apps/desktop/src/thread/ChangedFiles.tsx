@@ -39,6 +39,21 @@ function expectedHeight({ additions, deletions, kind }: ChangedFile, lineHeight:
   return Math.min(FIRST_LINES, changed + (kind === "added" || kind === "deleted" ? 0 : AROUND)) * lineHeight;
 }
 
+function initialNear(files: readonly ChangedFile[], lineHeight: number): ReadonlySet<string> {
+  const first: Set<string> = new Set();
+  let height = 0;
+  for (const file of files) {
+    if (height > 2 * NEAR) break;
+    first.add(file.path);
+    height += NAME + expectedHeight(file, lineHeight);
+  }
+  return first;
+}
+
+function sameFileList(a: readonly ChangedFile[], b: readonly ChangedFile[]): boolean {
+  return a.length === b.length && a.every((file, index) => file.path === b[index]?.path && file.originalPath === b[index]?.originalPath);
+}
+
 /** The files of a commit, a stash or a comparison: an index on the left, and all their diffs one below the other. */
 export function ChangedFiles({ files, note, diff }: ChangedFilesProps) {
   const id: string = useId();
@@ -49,32 +64,42 @@ export function ChangedFiles({ files, note, diff }: ChangedFilesProps) {
   const column = useRef<HTMLDivElement>(null);
 
   // What is close to the window. The first files are known to be before anything is measured.
-  const [near, setNear] = useState<ReadonlySet<string>>(() => {
-    const first: Set<string> = new Set();
-    let height = 0;
-    for (const file of shown) {
-      if (height > 2 * NEAR) break;
-      first.add(file.path);
-      height += NAME + expectedHeight(file, lineHeight);
-    }
-    return first;
-  });
+  const [near, setNear] = useState<ReadonlySet<string>>(() => initialNear(shown, lineHeight));
   const heights = useRef<Map<string, number>>(new Map());
+  const prevFiles = useRef<readonly ChangedFile[]>(files);
+  useEffect(() => {
+    if (prevFiles.current === files) return;
+    const same: boolean = sameFileList(prevFiles.current, files);
+    prevFiles.current = files;
+    if (same) return;
+    heights.current.clear();
+    setListed(LISTED);
+    const nextShown: readonly ChangedFile[] = groupByFolder(files.slice(0, LISTED)).flatMap((group) => group.files);
+    setNear(initialNear(nextShown, lineHeight));
+  }, [files, lineHeight]);
+
   useEffect(() => {
     const element: HTMLDivElement | null = column.current;
     if (element === null || typeof IntersectionObserver === "undefined") return;
     const close: Set<string> = new Set();
+    let hasIntersected = false;
     let timer = 0;
     const look = (): void => {
       timer = 0;
+      // Avoid wiping the pre-seeded initial diffs when an initial observer batch reports no intersections yet.
+      if (!hasIntersected && close.size === 0) return;
       setNear((current) => (current.size === close.size && [...close].every((path) => current.has(path)) ? current : new Set(close)));
     };
     const observer = new IntersectionObserver(
       (entries) => {
         for (const { target, isIntersecting, boundingClientRect } of entries) {
           const path: string = (target as HTMLElement).dataset.file as string;
-          if (isIntersecting) close.add(path);
-          else if (close.delete(path)) heights.current.set(path, boundingClientRect.height - NAME);
+          if (isIntersecting) {
+            hasIntersected = true;
+            close.add(path);
+          } else if (close.delete(path)) {
+            heights.current.set(path, boundingClientRect.height - NAME);
+          }
         }
         if (timer === 0) timer = window.setTimeout(look, LOOK_MS);
       },
@@ -87,7 +112,7 @@ export function ChangedFiles({ files, note, diff }: ChangedFilesProps) {
     };
   }, [shown]);
 
-  const { current, goTo } = useReading(column, shown);
+  const { current, goTo } = useReading(column, files, shown);
   const more: number = files.length - listed;
   const showMore = more > 0 && (
     <Button variant="text" onClick={() => setListed(listed + LISTED)} className="mt-2 -ml-2">
@@ -135,10 +160,19 @@ const FileDiffPart = memo(function FileDiffPart({ file, near, height, diff }: { 
 });
 
 /** Which file is being read, and the way to another one. */
-function useReading(column: RefObject<HTMLElement | null>, files: readonly ChangedFile[]): { current: string | null; goTo: (path: string) => void } {
+function useReading(column: RefObject<HTMLElement | null>, sourceFiles: readonly ChangedFile[], files: readonly ChangedFile[]): { current: string | null; goTo: (path: string) => void } {
   const [current, setCurrent] = useState<string | null>(files[0]?.path ?? null);
   /** The file somebody asked for: it stays at the top while the ones above it are read and grow. */
   const asked = useRef<string | null>(null);
+  const prevSource = useRef<readonly ChangedFile[]>(sourceFiles);
+  useEffect(() => {
+    if (prevSource.current === sourceFiles) return;
+    const same: boolean = sameFileList(prevSource.current, sourceFiles);
+    prevSource.current = sourceFiles;
+    if (same) return;
+    asked.current = null;
+    setCurrent(files[0]?.path ?? null);
+  }, [sourceFiles, files]);
   const align = useCallback(
     (path: string): void => {
       const element: HTMLElement | null = column.current;

@@ -2,10 +2,9 @@ import { memo, type MouseEvent } from "react";
 import { ChevronDown } from "lucide-react";
 import { Button } from "../components/Button";
 import { CHANGE_LABELS, displayKind, isPartiallyStaged, stagingState, type NavigatorGroup } from "../features/changes/changeLabels";
-import type { LineRef } from "../features/changes/diffModel";
-import { languageOf, tokensOf, type Language } from "../features/changes/highlight";
+import { languageOf, type Language } from "../features/changes/highlight";
 import type { DiffHunk, FileStatus, HunkAction, WorkingDiffSide } from "../services/types";
-import { ChangeWord, DiffText, FileName, HunkTitle, countLines, hunkPlace, numbersOf } from "./diffParts";
+import { ChangeWord, DiffRowCells, FileName, HunkTitle, countLines, hunkPlace } from "./diffParts";
 import { isNewFolder, type CodeRow, type FileRowModel, type ReviewRow } from "./reviewRows";
 import { StageBox, stageState } from "./StageBox";
 
@@ -108,7 +107,7 @@ export const FileRow = memo(function FileRow({ id, row, added, removed, current,
       {folder !== null && <span className="shrink-0 text-fg-muted">{folder}</span>}
       {file.originalPath !== null && <span className="min-w-0 truncate text-fg-muted">from {file.originalPath}</span>}
       {partly && <span className="shrink-0 text-fg-muted">partly staged</span>}
-      {counts !== null && <span className="rg-figures shrink-0 text-fg-muted max-[680px]:hidden">{counts}</span>}
+      {counts !== null && <span className="rg-figures shrink-0 text-fg-muted @max-[680px]/page:hidden">{counts}</span>}
       {file.conflicted && (
         <Button variant="secondary" tabIndex={-1} aria-label={`Resolve… ${path}`} onClick={press({ kind: "toggle", file })} className="ml-1 h-6 text-sm">
           Resolve…
@@ -141,9 +140,10 @@ interface CodeRowViewProps {
   index: number;
   path: string;
   hunk: DiffHunk;
-  /** The place of the hunk among those of its file. */
-  position: number;
-  setSize: number;
+  /** The place of the hunk among those of its file (hunk rows only). */
+  position?: number | undefined;
+  setSize?: number | undefined;
+  numbers: "both" | "old" | "new";
   row: CodeRow;
   /** Lines of the hunk that were chosen. */
   chosen: ReadonlySet<number> | undefined;
@@ -157,24 +157,25 @@ interface CodeRowViewProps {
 }
 
 /** A hunk heading, a line, or two lines side by side. */
-export const CodeRowView = memo(function CodeRowView({ id, index, path, hunk, position, setSize, row, chosen, selectable, current, blocked, act }: CodeRowViewProps) {
+export const CodeRowView = memo(function CodeRowView({ id, index, path, hunk, position, setSize, numbers, row, chosen, selectable, current, blocked, act }: CodeRowViewProps) {
   if (row.kind === "hunk") {
-    return <HunkHeading id={id} index={index} path={path} hunk={hunk} position={position} setSize={setSize} side={row.side} chosen={chosen?.size ?? 0} current={current === "hunk"} blocked={blocked} act={act} />;
-  }
-  const language: Language | null = languageOf(path);
-  const text = (ref: LineRef | null, numbers: "both" | "old" | "new") =>
-    ref === null ? (
-      <div className="rg-line" />
-    ) : (
-      <DiffText
-        id={current === ref.lineIndex ? id : undefined}
-        refLine={ref}
-        tokens={tokensOf(hunk, ref.lineIndex, language)}
-        numbers={numbers}
-        chosen={selectable && ref.line.kind !== "context" ? chosen?.has(ref.lineIndex) === true : undefined}
-        current={current === ref.lineIndex}
+    return (
+      <HunkHeading
+        id={id}
+        index={index}
+        path={path}
+        hunk={hunk}
+        position={position ?? 1}
+        setSize={setSize ?? 1}
+        side={row.side}
+        chosen={chosen?.size ?? 0}
+        current={current === "hunk"}
+        blocked={blocked}
+        act={act}
       />
     );
+  }
+  const language: Language | null = languageOf(path);
   return (
     <div
       onClick={(event) => {
@@ -182,14 +183,7 @@ export const CodeRowView = memo(function CodeRowView({ id, index, path, hunk, po
         if (line !== undefined && !isMarkingText()) act({ kind: "choose line", index, lineIndex: Number(line), extend: event.shiftKey });
       }}
     >
-      {row.kind === "line" ? (
-        text(row, numbersOf(hunk))
-      ) : (
-        <div className="grid grid-cols-2 divide-x divide-divider">
-          {text(row.left, "old")}
-          {text(row.right, "new")}
-        </div>
-      )}
+      <DiffRowCells id={id} hunk={hunk} row={row} language={language} numbers={numbers} chosen={chosen} selectable={selectable} currentLine={typeof current === "number" ? current : null} />
     </div>
   );
 });

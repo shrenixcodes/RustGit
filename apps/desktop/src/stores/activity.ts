@@ -8,7 +8,7 @@ import type { ErrorKind } from "../services/types";
  */
 
 /** `stopped`: neither done nor failed, such as a merge with conflicts. Git waits for an answer. */
-export type OperationOutcome = "running" | "succeeded" | "stopped" | "failed" | "cancelled";
+type OperationOutcome = "running" | "succeeded" | "stopped" | "failed" | "cancelled";
 
 export interface OperationRecord {
   id: number;

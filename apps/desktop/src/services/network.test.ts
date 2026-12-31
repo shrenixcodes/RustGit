@@ -5,11 +5,13 @@ import {
   AUTO_FETCH_INITIAL_DELAY_MS,
   AUTO_FETCH_INTERVAL_MS,
   AUTO_FETCH_MIN_GAP_MS,
+  forgetRepositoryNetworkState,
   handleFinished,
   networkActions,
   resetAutoFetchState,
   startOperation,
   useAutoFetch,
+  whenFinished,
 } from "./network";
 import { ipc } from "./ipc";
 import { joinPages, queryKeys, reloadLog, type LogPageParam } from "./queries";
@@ -25,9 +27,16 @@ vi.mock("./ipc", () => ({
   toIpcError: (error: unknown) => (typeof error === "object" && error !== null && "kind" in error ? error : { kind: "internal", message: String(error) }),
 }));
 
+const flushMicrotasks = async (): Promise<void> => {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
 describe("useAutoFetch", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    useActivity.setState({ operations: [], unseenFailures: 0 });
     useOperations.setState({ operations: {} });
     resetAutoFetchState();
   });
@@ -44,7 +53,7 @@ describe("useAutoFetch", () => {
     expect(ipc.startFetch).not.toHaveBeenCalled();
   });
 
-  it("triggers background fetch shortly after opening and on the periodic interval", () => {
+  it("triggers background fetch shortly after opening and on the periodic interval", async () => {
     renderHook(() => useAutoFetch(42));
     expect(ipc.startFetch).not.toHaveBeenCalled();
 
@@ -53,15 +62,25 @@ describe("useAutoFetch", () => {
     expect(ipc.startFetch).toHaveBeenCalledTimes(1);
     expect(ipc.startFetch).toHaveBeenCalledWith(42, null, true, true);
 
+    await flushMicrotasks();
+    handleFinished({ operationId: "op-fetch-1", repositoryId: 42, outcome: "succeeded", error: null, unchanged: true }, null);
+
     vi.advanceTimersByTime(AUTO_FETCH_INTERVAL_MS);
     expect(ipc.startFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("fetches on window focus while respecting the minimum gap between fetches", () => {
+  it("fetches on window focus while respecting the minimum gap between fetches", async () => {
     renderHook(() => useAutoFetch(42));
 
     vi.advanceTimersByTime(AUTO_FETCH_INITIAL_DELAY_MS);
     expect(ipc.startFetch).toHaveBeenCalledTimes(1);
+
+    // A focus event while the fetch is still in flight is skipped by the busy check.
+    window.dispatchEvent(new Event("focus"));
+    expect(ipc.startFetch).toHaveBeenCalledTimes(1);
+
+    await flushMicrotasks();
+    handleFinished({ operationId: "op-fetch-1", repositoryId: 42, outcome: "succeeded", error: null, unchanged: true }, null);
 
     window.dispatchEvent(new Event("focus"));
     vi.advanceTimersByTime(AUTO_FETCH_MIN_GAP_MS - 1);
@@ -69,6 +88,38 @@ describe("useAutoFetch", () => {
     expect(ipc.startFetch).toHaveBeenCalledTimes(1);
 
     vi.advanceTimersByTime(1);
+    window.dispatchEvent(new Event("focus"));
+    expect(ipc.startFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not stamp lastFetchedAt when a fetch fails", async () => {
+    renderHook(() => useAutoFetch(42));
+
+    vi.advanceTimersByTime(AUTO_FETCH_INITIAL_DELAY_MS);
+    expect(ipc.startFetch).toHaveBeenCalledTimes(1);
+
+    await flushMicrotasks();
+    handleFinished(
+      { operationId: "op-fetch-1", repositoryId: 42, outcome: "failed", error: { kind: "git_command_failed", message: "offline" } },
+      null,
+    );
+
+    // Because the fetch failed, focus immediately retries instead of waiting AUTO_FETCH_MIN_GAP_MS.
+    window.dispatchEvent(new Event("focus"));
+    expect(ipc.startFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears lastFetchedAt and finished operations when a repository is forgotten", async () => {
+    renderHook(() => useAutoFetch(42));
+
+    vi.advanceTimersByTime(AUTO_FETCH_INITIAL_DELAY_MS);
+    await flushMicrotasks();
+    handleFinished({ operationId: "op-fetch-1", repositoryId: 42, outcome: "succeeded", error: null, unchanged: true }, null);
+    expect(useOperations.getState().operations["op-fetch-1"]).toBeDefined();
+
+    forgetRepositoryNetworkState(42);
+    expect(useOperations.getState().operations["op-fetch-1"]).toBeUndefined();
+
     window.dispatchEvent(new Event("focus"));
     expect(ipc.startFetch).toHaveBeenCalledTimes(2);
   });
@@ -107,6 +158,62 @@ describe("useAutoFetch", () => {
 
     vi.advanceTimersByTime(AUTO_FETCH_INTERVAL_MS);
     expect(ipc.startFetch).not.toHaveBeenCalled();
+  });
+
+  it("skips auto-fetch when a remote branch deletion is running", () => {
+    useOperations.getState().started({
+      operationId: "op-del-1",
+      kind: "delete_remote_branch",
+      label: "Delete origin/old",
+      repositoryId: 42,
+    });
+
+    renderHook(() => useAutoFetch(42));
+
+    vi.advanceTimersByTime(AUTO_FETCH_INTERVAL_MS);
+    expect(ipc.startFetch).not.toHaveBeenCalled();
+  });
+
+  it("classifies a failed operation with null error as failed, forgets non-fetch ops, and keeps only the latest succeeded fetch", async () => {
+    const pushId = await startOperation({
+      kind: "push",
+      label: "Push main",
+      repositoryId: 9,
+      start: async () => ({ operationId: "op-push-null-err" }),
+    });
+    handleFinished({ operationId: pushId, repositoryId: 9, outcome: "failed", error: null }, null);
+    expect(useOperations.getState().operations[pushId]).toBeUndefined();
+    expect(useActivity.getState().operations[0]).toMatchObject({
+      outcome: "failed",
+      error: { kind: "internal", message: "Operation failed." },
+    });
+
+    const fetch1 = await startOperation({
+      kind: "fetch",
+      label: "Fetch 1",
+      repositoryId: 9,
+      start: async () => ({ operationId: "op-fetch-a" }),
+      background: true,
+    });
+    handleFinished({ operationId: fetch1, repositoryId: 9, outcome: "succeeded", error: null, unchanged: true }, null);
+    const fetch2 = await startOperation({
+      kind: "fetch",
+      label: "Fetch 2",
+      repositoryId: 9,
+      start: async () => ({ operationId: "op-fetch-b" }),
+      background: true,
+    });
+    handleFinished({ operationId: fetch2, repositoryId: 9, outcome: "succeeded", error: null, unchanged: true }, null);
+    expect(useOperations.getState().operations[fetch1]).toBeUndefined();
+    expect(useOperations.getState().operations[fetch2]).toBeDefined();
+  });
+
+  it("resolves whenFinished instead of hanging for untracked operation ids", async () => {
+    await expect(whenFinished("missing-op")).resolves.toMatchObject({
+      operationId: "missing-op",
+      outcome: "failed",
+      error: { kind: "internal" },
+    });
   });
 
   it("skips query invalidation when a fetch finishes unchanged and skips diffs when refs change", async () => {

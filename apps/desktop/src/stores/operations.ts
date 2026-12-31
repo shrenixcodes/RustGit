@@ -77,6 +77,7 @@ export const useOperations = create<OperationsState>()((set) => ({
     }),
   forget: (operationId) =>
     set((state) => {
+      if (!(operationId in state.operations)) return state;
       const next: Record<string, NetworkOperation> = { ...state.operations };
       delete next[operationId];
       return { operations: next };

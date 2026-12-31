@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listenTauriEvent } from "./events";
+import { toIpcError } from "./ipc";
 import type { ThemePreference } from "./types";
 
 // Called by name: the window and webview classes of the Tauri API would add 30 kB for these few.
@@ -29,18 +30,7 @@ export function scaleWindow(factor: number): void {
  */
 export function onCloseRequest(answer: () => void): () => void {
   if (!inApp()) return () => {};
-  let ended = false;
-  let stop: UnlistenFn | null = null;
-  void listen("tauri://close-requested", answer, { target: { kind: "Window", label: LABEL } })
-    .then((unlisten) => {
-      if (ended) unlisten();
-      else stop = unlisten;
-    })
-    .catch(() => {});
-  return () => {
-    ended = true;
-    stop?.();
-  };
+  return listenTauriEvent("tauri://close-requested", answer, { target: { kind: "Window", label: LABEL } });
 }
 
 /** Closes the window without asking anybody. */
@@ -49,6 +39,13 @@ export function closeWindow(): void {
 }
 
 /** The version of the running app. */
-export function appVersion(): Promise<string> {
-  return invoke<string>("plugin:app|version");
+export async function appVersion(): Promise<string> {
+  if (!inApp()) {
+    throw toIpcError({ kind: "internal", message: "App version is unavailable outside the desktop app." });
+  }
+  try {
+    return await invoke<string>("plugin:app|version");
+  } catch (error: unknown) {
+    throw toIpcError(error);
+  }
 }

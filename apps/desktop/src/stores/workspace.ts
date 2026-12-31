@@ -23,9 +23,9 @@ export function oidOf(node: NodeId | null): string | null {
 }
 
 /** The side of a file whose change is selected (kept for the review stream). */
-export type ChangeSide = "staged" | "unstaged";
+type ChangeSide = "staged" | "unstaged";
 
-export interface ChangeSelection {
+interface ChangeSelection {
   path: string;
   side: ChangeSide;
 }

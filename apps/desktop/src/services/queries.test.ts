@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { onlineManager, QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { createQueryClient, queryKeys } from "./queries";
+import { useActivity } from "../stores/activity";
 import type { ChangeKind, FileStatus, StatusSnapshot, WorkingDiffSide } from "./types";
 
-afterEach(() => onlineManager.setOnline(true));
+afterEach(() => {
+  onlineManager.setOnline(true);
+  useActivity.setState({ operations: [], unseenFailures: 0 });
+});
 
 describe("without a network", () => {
   it("still reads the repository and still changes it", async () => {
@@ -54,5 +58,31 @@ describe("when the status of a repository is replaced", () => {
     const client: QueryClient = createQueryClient();
     expect(readAgain(status("a", [file("some.rs", null, "modified", "1")]), status("a", [file("some.rs", "modified", null, "2")]), client)).toEqual([]);
     expect(client.getQueryState(queryKeys.diff(1, "some.rs", "unstaged", false))?.isInvalidated).toBe(true);
+  });
+
+  it("refreshes only matching untracked directories without matching sibling prefixes", () => {
+    const client: QueryClient = createQueryClient();
+    client.setQueryData(queryKeys.status(1), status("a", []));
+    client.setQueryData(queryKeys.untrackedDir(1, "src"), { files: [], truncated: false });
+    client.setQueryData(queryKeys.untrackedDir(1, "src2"), { files: [], truncated: false });
+    client.setQueryData(queryKeys.status(1), status("a", [file("src/new.ts", null, "untracked", "1")]));
+    expect(client.getQueryState(queryKeys.untrackedDir(1, "src"))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(queryKeys.untrackedDir(1, "src2"))?.isInvalidated).toBe(false);
+  });
+});
+
+describe("activity tracking for mutations", () => {
+  it("records repositoryId from mutation meta when variables omit an id", async () => {
+    const client: QueryClient = createQueryClient();
+    const mutation = client.getMutationCache().build(client, {
+      meta: { operation: "Stage file", repositoryId: 12 },
+      mutationFn: async (_vars: { kind: string }) => "ok",
+    });
+    await mutation.execute({ kind: "stage_all" });
+    expect(useActivity.getState().operations[0]).toMatchObject({
+      label: "Stage file",
+      repositoryId: 12,
+      outcome: "succeeded",
+    });
   });
 });

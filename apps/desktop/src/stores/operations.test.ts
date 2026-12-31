@@ -37,4 +37,13 @@ describe("operations store", () => {
     store.started({ operationId: "c", kind: "fetch", label: "c", repositoryId: 2 }, 3);
     expect(runningOperations(useOperations.getState().operations, 1).map((op) => op.operationId)).toEqual(["a", "b"]);
   });
+
+  it("forgets tracked operations and ignores missing ids without replacing state", () => {
+    useOperations.getState().started({ operationId: "op1", kind: "fetch", label: "Fetch", repositoryId: 1 });
+    useOperations.getState().forget("op1");
+    expect(useOperations.getState().operations.op1).toBeUndefined();
+    const before = useOperations.getState();
+    before.forget("missing");
+    expect(useOperations.getState()).toBe(before);
+  });
 });

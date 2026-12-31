@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { IpcError } from "../services/ipc";
 import type { ConflictDraft } from "../thread/conflicts";
-import { EMPTY_DRAFT, readDraft, writeDraft, type CommitDraft } from "./drafts";
+import { EMPTY_DRAFT, forgetDraftPath, readDraft, writeDraft, type CommitDraft } from "./drafts";
 import type { Zoom } from "./preferences";
 import { useWorkspace } from "./workspace";
 
@@ -14,7 +14,7 @@ export type Sheet = "settings" | "repositories" | "remotes" | "stashes" | "workt
 export type Switcher = "repository" | "branch" | null;
 
 /** Dialogs that bring a new repository into the list. */
-export type RepositoryForm = "create" | "clone" | null;
+type RepositoryForm = "create" | "clone" | null;
 
 /** A repository or folder that could not be opened. */
 export interface OpenFailure {
@@ -97,7 +97,7 @@ interface UiState {
   forgetDrafts: (repositoryId: number) => void;
 }
 
-export const useUi = create<UiState>()((set) => ({
+export const useUi = create<UiState>()((set, get) => ({
   switcher: null,
   form: null,
   formFolder: null,
@@ -124,28 +124,30 @@ export const useUi = create<UiState>()((set) => ({
   setSwitcher: (switcher: Switcher) => set(switcher === null ? { switcher } : { switcher, sheet: null, paletteOpen: false }),
   setForm: (form: RepositoryForm, folder?: string) => set({ form, formFolder: folder ?? null, switcher: null }),
   setPaletteOpen: (paletteOpen: boolean) => set({ paletteOpen, switcher: null }),
-  setSheet: (sheet: Sheet) => set({ sheet, switcher: null }),
+  setSheet: (sheet: Sheet) => set({ sheet, switcher: null, paletteOpen: false }),
   setSearch: (search: string) => set({ search }),
   closeSearch: () => set({ search: "", searchOpen: false }),
   requestSearchFocus: () => set((state) => ({ searchFocusRequest: state.searchFocusRequest + 1, searchOpen: true, sheet: null })),
   requestCommitFocus: (amend = false) => set((state) => ({ commitRequest: { at: state.commitRequest.at + 1, amend }, sheet: null })),
   pressCommit: () => set((state) => ({ commitPress: state.commitPress + 1, sheet: null })),
   setOpenFailure: (openFailure) => set({ openFailure }),
-  loadCommitDraft: (repositoryId: number, path: string) =>
-    set((state) => {
-      const stored: CommitDraft = readDraft(repositoryId, path);
-      return state.commitDrafts[repositoryId] === undefined ? { commitDrafts: { ...state.commitDrafts, [repositoryId]: stored } } : state;
-    }),
+  loadCommitDraft: (repositoryId: number, path: string) => {
+    const stored: CommitDraft = readDraft(repositoryId, path);
+    set((state) =>
+      state.commitDrafts[repositoryId] === undefined
+        ? { commitDrafts: { ...state.commitDrafts, [repositoryId]: stored } }
+        : state,
+    );
+  },
   setCommitDraft: (repositoryId: number, draft: CommitDraft) => {
     writeDraft(repositoryId, draft);
     set((state) => ({ commitDrafts: { ...state.commitDrafts, [repositoryId]: draft } }));
   },
-  updateCommitDraft: (repositoryId: number, patch: Partial<CommitDraft>) =>
-    set((state) => {
-      const draft: CommitDraft = { ...(state.commitDrafts[repositoryId] ?? EMPTY_DRAFT), ...patch };
-      writeDraft(repositoryId, draft);
-      return { commitDrafts: { ...state.commitDrafts, [repositoryId]: draft } };
-    }),
+  updateCommitDraft: (repositoryId: number, patch: Partial<CommitDraft>) => {
+    const draft: CommitDraft = { ...(get().commitDrafts[repositoryId] ?? EMPTY_DRAFT), ...patch };
+    writeDraft(repositoryId, draft);
+    set((state) => ({ commitDrafts: { ...state.commitDrafts, [repositoryId]: draft } }));
+  },
   setConflictDraft: (repositoryId: number, path: string, draft: ConflictDraft) =>
     set((state) => ({
       conflictDrafts: { ...state.conflictDrafts, [repositoryId]: { ...state.conflictDrafts[repositoryId], [path]: draft } },
@@ -157,12 +159,14 @@ export const useUi = create<UiState>()((set) => ({
       if (kept.length === Object.keys(drafts).length) return state;
       return { conflictDrafts: { ...state.conflictDrafts, [repositoryId]: Object.fromEntries(kept) } };
     }),
-  forgetDrafts: (repositoryId: number) =>
+  forgetDrafts: (repositoryId: number) => {
+    forgetDraftPath(repositoryId);
     set((state) => {
       const { [repositoryId]: _message, ...commitDrafts } = state.commitDrafts;
       const { [repositoryId]: _resolutions, ...conflictDrafts } = state.conflictDrafts;
       return { commitDrafts, conflictDrafts };
-    }),
+    });
+  },
 }));
 
 // What was asked of one repository means nothing in the next one.

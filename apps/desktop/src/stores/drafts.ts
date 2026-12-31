@@ -45,5 +45,14 @@ export function writeDraft(repositoryId: number, draft: CommitDraft): void {
   const all: Record<string, unknown> = readAll();
   if (own.summary === "" && own.description === "") delete all[path];
   else all[path] = { summary: own.summary, description: own.description };
-  localStorage.setItem(KEY, JSON.stringify(all));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota or privacy-mode failures; the in-memory draft remains intact.
+  }
+}
+
+/** Stops tracking persistence for a removed repository id without deleting its saved path entry. */
+export function forgetDraftPath(repositoryId: number): void {
+  paths.delete(repositoryId);
 }

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { invalidateForChange, useRepositoryWatcher } from "./repositoryEvents";
-import { queryKeys } from "./queries";
+import { createQueryClient, queryKeys } from "./queries";
+import type { StatusSnapshot } from "./types";
 
 const listeners: Map<string, (event: { payload: unknown }) => void> = new Map();
 
@@ -119,6 +120,40 @@ describe("invalidateForChange", () => {
     const isRead = (path: string): boolean | undefined => diffs()[0]?.predicate?.({ queryKey: ["repositories", 4, "diff", path, "unstaged", false] } as never);
     expect(isRead("a.rs")).toBe(true);
     expect(isRead("b.rs")).toBe(false);
+  });
+
+  it("skips a duplicate diff refetch when followStatus already refreshed the changed file", async () => {
+    const { ipc } = await import("./ipc");
+    const statusOf = (indexId: string): StatusSnapshot => ({
+      branch: { head: "main", oid: "abc", upstream: null, ahead: 0, behind: 0 },
+      files: [{ path: "a.rs", originalPath: null, staged: null, unstaged: "modified", conflicted: false, indexId }],
+      inProgress: "none",
+    });
+    const client: QueryClient = createQueryClient();
+    client.setQueryData(queryKeys.status(4), statusOf("1"));
+    vi.mocked(ipc.repositoryStatus).mockResolvedValueOnce(statusOf("2"));
+    let diffReads = 0;
+    const stopStatus = new QueryObserver(client, {
+      queryKey: queryKeys.status(4),
+      queryFn: () => ipc.repositoryStatus(4),
+      staleTime: Infinity,
+    }).subscribe(() => {});
+    const stopDiff = new QueryObserver(client, {
+      queryKey: queryKeys.diff(4, "a.rs", "unstaged", false),
+      queryFn: () => {
+        diffReads += 1;
+        return diffReads;
+      },
+      initialData: 0,
+      staleTime: Infinity,
+    }).subscribe(() => {});
+
+    invalidateForChange(client, { repositoryId: 4, scopes: ["worktree"], worktreePaths: ["a.rs"] });
+    await vi.waitFor(() => expect(diffReads).toBe(1));
+    await Promise.resolve();
+    expect(diffReads).toBe(1);
+    stopStatus();
+    stopDiff();
   });
 });
 

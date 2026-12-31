@@ -4,7 +4,8 @@ import { EMPTY_DRAFT, useUi } from "./ui";
 import { useWorkspace } from "./workspace";
 
 beforeEach(() => {
-  useUi.setState({ commitDrafts: {}, conflictDrafts: {} });
+  localStorage.clear();
+  useUi.setState({ commitDrafts: {}, conflictDrafts: {}, paletteOpen: false, sheet: null, switcher: null });
 });
 
 describe("commit drafts", () => {
@@ -20,6 +21,16 @@ describe("commit drafts", () => {
     useUi.getState().updateCommitDraft(2, { summary: "two" });
     expect(useUi.getState().commitDrafts[1]?.summary).toBe("one");
     expect(useUi.getState().commitDrafts[2]?.summary).toBe("two");
+  });
+
+  it("stops persisting drafts after a repository is forgotten without erasing its saved entry", () => {
+    useUi.getState().loadCommitDraft(7, "D:/code/gone");
+    useUi.getState().setCommitDraft(7, { ...EMPTY_DRAFT, summary: "keep me" });
+    useUi.getState().forgetDrafts(7);
+    useUi.getState().setCommitDraft(7, EMPTY_DRAFT);
+    expect(JSON.parse(localStorage.getItem("rustgit.drafts") ?? "{}")).toEqual({
+      "D:/code/gone": { summary: "keep me", description: "" },
+    });
   });
 });
 
@@ -59,6 +70,12 @@ describe("what covers the thread", () => {
     useUi.setState({ sheet: "settings", searchFocusRequest: 4 });
     useUi.getState().requestSearchFocus();
     expect(useUi.getState()).toMatchObject({ sheet: null, searchFocusRequest: 5 });
+  });
+
+  it("closes the command palette and switcher when opening a sheet", () => {
+    useUi.setState({ paletteOpen: true, switcher: "branch", sheet: null });
+    useUi.getState().setSheet("settings");
+    expect(useUi.getState()).toMatchObject({ sheet: "settings", switcher: null, paletteOpen: false });
   });
 
   it("forgets what was asked of a repository when another one is opened", () => {

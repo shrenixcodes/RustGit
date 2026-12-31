@@ -1,13 +1,13 @@
 import { useEffect } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { listenTauriEvent } from "./events";
 import { ipc, toIpcError, type IpcError } from "./ipc";
-import { queryKeys, reloadLog } from "./queries";
+import { invalidateRepositoryState, queryKeys } from "./queryClient";
 import { tellResult } from "./results";
 import type { OperationFinishedEvent, OperationKind, OperationProgressEvent, OperationStarted, PullMode } from "./types";
 import { useActivity } from "../stores/activity";
 import { notify } from "../stores/notices";
-import { useOperations } from "../stores/operations";
+import { useOperations, type NetworkOperation } from "../stores/operations";
 
 /**
  * Long-running Git operations. A `start_*` command returns an id at once;
@@ -46,8 +46,68 @@ export interface StartOptions {
 
 /** What the user has started in this repository and what has not finished; also while it is still starting. */
 function busyWith(repositoryId: number): string | null {
-  const running = useActivity.getState().operations.find((record) => record.id >= ACTIVITY_ID_BASE && record.outcome === "running" && !record.background && record.repositoryId === repositoryId);
+  const running = useActivity
+    .getState()
+    .operations.find((record) => record.id >= ACTIVITY_ID_BASE && record.outcome === "running" && !record.background && record.repositoryId === repositoryId);
   return running?.label ?? null;
+}
+
+/** True when any network operation (including background fetches or remote branch deletion) is active for this repository. */
+function isRepositorySyncBusy(repositoryId: number): boolean {
+  const activeInActivity = useActivity
+    .getState()
+    .operations.some((record) => record.id >= ACTIVITY_ID_BASE && record.outcome === "running" && record.repositoryId === repositoryId);
+  if (activeInActivity) return true;
+  return Object.values(useOperations.getState().operations).some(
+    (op) =>
+      op.repositoryId === repositoryId &&
+      op.outcome === "running" &&
+      (op.kind === "fetch" || op.kind === "pull" || op.kind === "push" || op.kind === "delete_remote_branch"),
+  );
+}
+
+/** Records a finish event that arrived before `start_*` resolved, bounded to `KEPT_RESULTS`. */
+function recordEarlyFinish(event: OperationFinishedEvent): void {
+  earlyFinishes.set(event.operationId, event);
+  if (earlyFinishes.size > KEPT_RESULTS) {
+    const oldest: string | undefined = earlyFinishes.keys().next().value;
+    if (oldest !== undefined) {
+      const evicted: OperationFinishedEvent | undefined = earlyFinishes.get(oldest);
+      earlyFinishes.delete(oldest);
+      const list = waiters.get(oldest);
+      if (list !== undefined && evicted !== undefined) {
+        waiters.delete(oldest);
+        list.forEach((resolve) => resolve(evicted));
+      }
+    }
+  }
+}
+
+/**
+ * Releases finished operations from `useOperations` once recorded in `useActivity`.
+ * Keeps only the latest succeeded `fetch` per repository so `app/useWork.ts`'s `useLastFetch`
+ * continues returning the last fetch timestamp without unbounded growth.
+ */
+function pruneCompletedOperation(
+  operationId: string,
+  known: NetworkOperation | undefined,
+  outcome: OperationFinishedEvent["outcome"],
+): void {
+  const store = useOperations.getState();
+  if (known?.kind === "fetch" && outcome === "succeeded" && known.repositoryId !== null) {
+    for (const op of Object.values(store.operations)) {
+      if (
+        op.operationId !== operationId &&
+        op.repositoryId === known.repositoryId &&
+        op.kind === "fetch" &&
+        op.outcome !== "running"
+      ) {
+        store.forget(op.operationId);
+      }
+    }
+    return;
+  }
+  store.forget(operationId);
 }
 
 /** Starts an operation and registers it; rejects with the start error (also logged and told). */
@@ -71,9 +131,6 @@ export async function startOperation(options: StartOptions): Promise<string> {
     throw failure;
   }
   underWay.set(started.operationId, { activityId, options });
-  if (repositoryId !== null && (kind === "fetch" || kind === "pull")) {
-    lastFetchedAt.set(repositoryId, Date.now());
-  }
   useOperations.getState().started({ operationId: started.operationId, kind, label, repositoryId, background });
   const early: OperationFinishedEvent | undefined = earlyFinishes.get(started.operationId);
   if (early !== undefined) {
@@ -83,10 +140,18 @@ export async function startOperation(options: StartOptions): Promise<string> {
   return started.operationId;
 }
 
-/** Resolves when the operation's finish event arrives, or at once when it has. */
+/** Resolves when the operation's finish event arrives, or at once when it has (or is no longer tracked). */
 export function whenFinished(operationId: string): Promise<OperationFinishedEvent> {
-  const known: OperationFinishedEvent | undefined = results.get(operationId);
+  const known: OperationFinishedEvent | undefined = results.get(operationId) ?? earlyFinishes.get(operationId);
   if (known !== undefined) return Promise.resolve(known);
+  if (!underWay.has(operationId)) {
+    return Promise.resolve({
+      operationId,
+      repositoryId: null,
+      outcome: "failed",
+      error: { kind: "internal", message: "Operation finished before its result could be tracked." },
+    });
+  }
   return new Promise((resolve) => {
     const list = waiters.get(operationId) ?? [];
     list.push(resolve);
@@ -104,51 +169,48 @@ export async function cancelOperation(operationId: string): Promise<boolean> {
 function finish(event: OperationFinishedEvent, client: QueryClient | null): void {
   const started = underWay.get(event.operationId);
   if (started === undefined) {
-    earlyFinishes.set(event.operationId, event);
+    recordEarlyFinish(event);
     return;
   }
   const { activityId, options } = started;
   underWay.delete(event.operationId);
   results.set(event.operationId, event);
-  if (results.size > KEPT_RESULTS) results.delete(results.keys().next().value as string);
-  const known = useOperations.getState().operations[event.operationId];
+  if (results.size > KEPT_RESULTS) {
+    const oldest: string | undefined = results.keys().next().value;
+    if (oldest !== undefined) results.delete(oldest);
+  }
+  const known: NetworkOperation | undefined = useOperations.getState().operations[event.operationId];
   useOperations.getState().finished(event.operationId, event.outcome, event.error);
   const error =
     event.outcome === "succeeded"
       ? null
       : event.error !== null
         ? { kind: event.error.kind, message: event.error.message }
-        : { kind: "operation_cancelled" as const, message: "Cancelled." };
+        : event.outcome === "cancelled"
+          ? { kind: "operation_cancelled" as const, message: "Cancelled." }
+          : { kind: "internal" as const, message: "Operation failed." };
   useActivity.getState().finished(activityId, error);
+  pruneCompletedOperation(event.operationId, known, event.outcome);
+
+  const repositoryId: number | null = known?.repositoryId ?? event.repositoryId;
+  if (event.outcome === "succeeded" && repositoryId !== null && (known?.kind === "fetch" || known?.kind === "pull")) {
+    lastFetchedAt.set(repositoryId, Date.now());
+  }
 
   if (client !== null) {
     void client.invalidateQueries({ queryKey: queryKeys.commandHistory });
-    const repositoryId: number | null = known?.repositoryId ?? event.repositoryId;
     if (known?.kind === "clone") {
       void client.invalidateQueries({ queryKey: queryKeys.repositories, exact: true });
     } else if (repositoryId !== null) {
       if (known?.kind === "fetch") {
         if (event.unchanged !== true) {
-          void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
-          void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-          void reloadLog(client, repositoryId);
-          void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+          invalidateRepositoryState(client, repositoryId, { workingTree: false });
         }
       } else if (known?.kind === "push" || known?.kind === "delete_remote_branch") {
-        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-        void reloadLog(client, repositoryId);
-        void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+        invalidateRepositoryState(client, repositoryId, { workingTree: false });
       } else {
         // Pull (or unknown): remote refs, branch head, and working tree may all change.
-        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-        void reloadLog(client, repositoryId);
-        void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.stashes(repositoryId) });
-        void client.invalidateQueries({ queryKey: queryKeys.worktrees(repositoryId) });
+        invalidateRepositoryState(client, repositoryId, { workingTree: true });
       }
     }
   }
@@ -163,7 +225,7 @@ export function handleFinished(event: OperationFinishedEvent, client: QueryClien
   finish(event, client);
 }
 
-export function handleProgress(event: OperationProgressEvent): void {
+function handleProgress(event: OperationProgressEvent): void {
   useOperations.getState().progressed(event.operationId, event.phase, event.progress);
   // Pull cannot be cancelled after its fetch phase; the backend says so on
   // request, but the phase text is Git's own, so cancellation is attempted and
@@ -174,23 +236,17 @@ export function handleProgress(event: OperationProgressEvent): void {
 export function useOperationEvents(): void {
   const client: QueryClient = useQueryClient();
   useEffect(() => {
-    let disposed = false;
     cache = client;
-    const stops: UnlistenFn[] = [];
-    const keep = (stop: UnlistenFn): void => {
-      if (disposed) stop();
-      else stops.push(stop);
-    };
-    void listen<OperationProgressEvent>("operation-progress", (event) => handleProgress(event.payload))
-      .then(keep)
-      .catch(() => {});
-    void listen<OperationFinishedEvent>("operation-finished", (event) => finish(event.payload, client))
-      .then(keep)
-      .catch(() => {});
+    const stopProgress = listenTauriEvent<OperationProgressEvent>("operation-progress", (event) =>
+      handleProgress(event.payload),
+    );
+    const stopFinished = listenTauriEvent<OperationFinishedEvent>("operation-finished", (event) =>
+      finish(event.payload, client),
+    );
     return () => {
-      disposed = true;
       cache = null;
-      stops.forEach((stop) => stop());
+      stopProgress();
+      stopFinished();
     };
   }, [client]);
 }
@@ -254,6 +310,17 @@ export const AUTO_FETCH_MIN_GAP_MS = 60_000;
 
 const lastFetchedAt: Map<number, number> = new Map();
 
+/** Clears cached fetch timestamp and finished network operations for a removed repository. */
+export function forgetRepositoryNetworkState(repositoryId: number): void {
+  lastFetchedAt.delete(repositoryId);
+  const store = useOperations.getState();
+  for (const op of Object.values(store.operations)) {
+    if (op.repositoryId === repositoryId && op.outcome !== "running") {
+      store.forget(op.operationId);
+    }
+  }
+}
+
 /** Test hook: clears recorded per-repository fetch timestamps. */
 export function resetAutoFetchState(): void {
   lastFetchedAt.clear();
@@ -280,16 +347,8 @@ export function useAutoFetch(repositoryId: number | null, enabled: boolean = tru
       const last: number | undefined = lastFetchedAt.get(repositoryId);
       if (last !== undefined && Date.now() - last < AUTO_FETCH_MIN_GAP_MS) return;
 
-      const operations = useOperations.getState().operations;
-      const isBusy = Object.values(operations).some(
-        (op) =>
-          op.repositoryId === repositoryId &&
-          op.outcome === "running" &&
-          (op.kind === "fetch" || op.kind === "pull" || op.kind === "push"),
-      );
-      if (isBusy) return;
+      if (isRepositorySyncBusy(repositoryId)) return;
 
-      lastFetchedAt.set(repositoryId, Date.now());
       // Background: no credential prompts, and a failure (offline, signed out)
       // is logged in Activity without raising the failure badge.
       networkActions(repositoryId)

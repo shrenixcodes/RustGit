@@ -14,6 +14,8 @@ export function likelyParentFolder(last: string, repositories: readonly Reposito
   return newest === undefined ? "" : splitPath(newest.path).parent;
 }
 
+const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
 /** Why a folder cannot have this name, or null when it can (or when nothing was typed yet). */
 export function folderNameProblem(name: string): string | null {
   const trimmed: string = name.trim();
@@ -21,6 +23,7 @@ export function folderNameProblem(name: string): string | null {
   if (trimmed === "." || trimmed === "..") return "Use a real folder name.";
   if (/[\\/:*?"<>|\0]/.test(trimmed)) return 'A folder name cannot contain \\ / : * ? " < > |';
   if (trimmed.endsWith(".")) return "A folder name cannot end with a dot.";
+  if (WINDOWS_RESERVED_NAME.test(trimmed)) return `"${trimmed}" is a reserved name on Windows.`;
   return null;
 }
 

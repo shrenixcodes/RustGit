@@ -1,8 +1,8 @@
 import { useEffect } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { listenTauriEvent } from "./events";
 import { ipc } from "./ipc";
-import { queryKeys, refreshPaths, reloadLog } from "./queries";
+import { pathsRefreshedByStatusSince, queryKeys, refreshPaths, reloadLog, statusRefreshVersion } from "./queryClient";
 import type { ChangeScope, RepositoryChangedEvent } from "./types";
 
 /**
@@ -12,17 +12,29 @@ import type { ChangeScope, RepositoryChangedEvent } from "./types";
 export function invalidateForChange(client: QueryClient, event: RepositoryChangedEvent): void {
   const id: number = event.repositoryId;
   const scopes: ReadonlySet<string> = new Set(event.scopes);
+  const beforeVersion: number = scopes.has("worktree") ? statusRefreshVersion(client, id) : 0;
   // Also after a push or fetch in a terminal: how far the branch is ahead or behind is part of it.
   const read: Promise<void> = client.invalidateQueries({ queryKey: queryKeys.status(id) });
   if (scopes.has("worktree") || scopes.has("index") || scopes.has("head")) {
     void client.invalidateQueries({ queryKey: queryKeys.totals(id) });
   }
   if (scopes.has("worktree")) {
-    // The status first, so that no diff is asked for of a file that is not changed any more.
+    // The status first, so that no diff is asked for of a file that is not changed any more,
+    // and files `followStatus` already refreshed during `read` are not refetched a second time.
     void read.then(() => {
-      if (event.worktreePaths != null) return refreshPaths(client, id, event.worktreePaths);
+      const alreadyRefreshed = pathsRefreshedByStatusSince(client, id, beforeVersion);
+      if (event.worktreePaths != null) {
+        const remaining = event.worktreePaths.filter((path) => !alreadyRefreshed.has(path));
+        if (remaining.length > 0) refreshPaths(client, id, remaining);
+        return;
+      }
       // More files were edited than the event can name.
-      void client.invalidateQueries({ queryKey: queryKeys.diffs(id) });
+      void client.invalidateQueries({
+        queryKey: queryKeys.diffs(id),
+        ...(alreadyRefreshed.size > 0
+          ? { predicate: ({ queryKey }) => !alreadyRefreshed.has(queryKey[3] as string) }
+          : {}),
+      });
       void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(id) });
     });
   }
@@ -50,6 +62,14 @@ interface PendingRepositoryChange {
 
 const MAX_COALESCED_PATHS = 100;
 
+let watchGeneration = 0;
+let watchQueue: Promise<void> = Promise.resolve();
+
+/** Serializes watch/unwatch IPC calls so rapid repository switches cannot finish out of order. */
+function queueWatchChange(task: () => Promise<void>): void {
+  watchQueue = watchQueue.then(task, task).catch(() => {});
+}
+
 /**
  * Watches the open repository for filesystem changes while it is open, so
  * status, refs and history follow edits made outside RustGit. While the
@@ -61,7 +81,8 @@ export function useRepositoryWatcher(repositoryId: number | null): void {
 
   useEffect(() => {
     let disposed = false;
-    let unlisten: UnlistenFn | null = null;
+    let didWatch = false;
+    const generation = ++watchGeneration;
     const pending: Map<number, PendingRepositoryChange> = new Map();
 
     const recordWhileHidden = (event: RepositoryChangedEvent): void => {
@@ -107,36 +128,38 @@ export function useRepositoryWatcher(repositoryId: number | null): void {
       document.addEventListener("visibilitychange", onVisibilityChange);
     }
 
-    void listen<RepositoryChangedEvent>("repository-changed", (event) => {
+    const stopListening = listenTauriEvent<RepositoryChangedEvent>("repository-changed", (event) => {
       if (typeof document !== "undefined" && document.hidden) {
         recordWhileHidden(event.payload);
       } else {
         invalidateForChange(client, event.payload);
       }
-    })
-      .then((stop: UnlistenFn) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      })
-      .catch(() => {
-        // Events unavailable (e.g. outside Tauri); focus refresh not needed when watcher fails.
-      });
+    });
 
     if (repositoryId !== null) {
-      ipc.watchRepository(repositoryId).catch(() => {
-        // Recorded by the backend command history; not fatal for the UI.
+      queueWatchChange(async () => {
+        if (disposed || generation !== watchGeneration) return;
+        try {
+          await ipc.watchRepository(repositoryId);
+          didWatch = true;
+        } catch {
+          // Recorded by the backend command history; not fatal for the UI.
+        }
       });
     }
 
     return () => {
       disposed = true;
-      unlisten?.();
+      stopListening();
       pending.clear();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
       if (repositoryId !== null) {
-        ipc.unwatchRepository(repositoryId).catch(() => {});
+        queueWatchChange(async () => {
+          if (!didWatch) return;
+          await ipc.unwatchRepository(repositoryId).catch(() => {});
+        });
       }
     };
   }, [client, repositoryId]);

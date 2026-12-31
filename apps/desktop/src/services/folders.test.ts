@@ -14,8 +14,8 @@ beforeEach(() => {
 
 describe("folders", () => {
   it("accepts ordinary names and says what is wrong with the others", () => {
-    for (const name of ["my-project", "with space", "ünïcode", ".config", ""]) expect(folderNameProblem(name)).toBeNull();
-    for (const name of ["..", ".", "a/b", "a\\b", "what?", "name."]) expect(folderNameProblem(name)).not.toBeNull();
+    for (const name of ["my-project", "with space", "ünïcode", ".config", "console", "com10", ""]) expect(folderNameProblem(name)).toBeNull();
+    for (const name of ["..", ".", "a/b", "a\\b", "what?", "name.", "CON", "nul", "COM1", "lpt9", "aux.txt"]) expect(folderNameProblem(name)).not.toBeNull();
   });
 
   it("puts a folder into its parent, and takes it out again", () => {

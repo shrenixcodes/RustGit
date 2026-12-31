@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ipc, type IpcError } from "./ipc";
 
@@ -29,16 +29,25 @@ export function UpdateInstallProvider({ children }: { children: ReactNode }) {
       describe: (variables: unknown) => `Installing update (${(variables as InstallRequest).assetName})`,
     },
   });
-  const install = (request: InstallRequest): void => {
-    if (active.current) return;
-    active.current = true;
-    mutation.mutate(request);
-  };
-  return (
-    <InstallContext.Provider value={{ install, isPending: mutation.isPending, isSuccess: mutation.isSuccess, isError: mutation.isError, error: mutation.error }}>
-      {children}
-    </InstallContext.Provider>
+  const install = useCallback(
+    (request: InstallRequest): void => {
+      if (active.current) return;
+      active.current = true;
+      mutation.mutate(request);
+    },
+    [mutation.mutate],
   );
+  const value = useMemo<InstallState>(
+    () => ({
+      install,
+      isPending: mutation.isPending,
+      isSuccess: mutation.isSuccess,
+      isError: mutation.isError,
+      error: mutation.error,
+    }),
+    [install, mutation.isPending, mutation.isSuccess, mutation.isError, mutation.error],
+  );
+  return <InstallContext.Provider value={value}>{children}</InstallContext.Provider>;
 }
 
 export function useInstallUpdate(): InstallState {

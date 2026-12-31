@@ -449,6 +449,7 @@ export interface StashEntry {
 
 export interface StashFile {
   path: string;
+  originalPath?: string;
   kind: ChangeKind;
   untracked: boolean;
 }

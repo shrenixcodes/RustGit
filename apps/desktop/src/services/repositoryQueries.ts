@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient, type UseMutationResult, type UseQueryResult } from "@tanstack/react-query";
 import { ipc, type IpcError } from "./ipc";
-import { queryKeys } from "./queries";
+import { queryKeys, reloadLog } from "./queryClient";
 import type { FileDiff, IntegrationResult, Remote, StashDetails, StashEntry, StatusSnapshot, Worktree } from "./types";
 
 // Remotes, stash and worktrees (contract C-2). Keys live in `queryKeys`.
@@ -18,7 +18,7 @@ export type RemoteRequest =
   | { kind: "set_url"; name: string; url: string; push: boolean }
   | { kind: "remove"; name: string };
 
-export function describeRemoteRequest(request: RemoteRequest): string {
+function describeRemoteRequest(request: RemoteRequest): string {
   switch (request.kind) {
     case "add":
       return `Add remote ${request.name}`;
@@ -42,12 +42,20 @@ export function useRemoteOperation(repositoryId: number): UseMutationResult<Remo
           return ipc.removeRemote(repositoryId, request.name);
       }
     },
-    meta: { operation: "Remote", describe: (variables: unknown) => describeRemoteRequest(variables as RemoteRequest) },
+    meta: {
+      operation: "Remote",
+      repositoryId,
+      describe: (variables: unknown) => describeRemoteRequest(variables as RemoteRequest),
+    },
     onSuccess: (remotes: Remote[]) => client.setQueryData(queryKeys.remotes(repositoryId), remotes),
-    onSettled: () => {
-      // Removing a remote removes its remote-tracking branches.
-      void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.logAll(repositoryId) });
+    onSettled: (_data, _error, request) => {
+      void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+      void client.invalidateQueries({ queryKey: queryKeys.commitContext(repositoryId) });
+      if (request.kind === "remove") {
+        // Removing a remote removes its remote-tracking branches.
+        void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
+        void reloadLog(client, repositoryId);
+      }
     },
   });
 }
@@ -62,7 +70,7 @@ export function useStashes(repositoryId: number | null): UseQueryResult<StashEnt
 
 export function useStashDetails(repositoryId: number, oid: string | null): UseQueryResult<StashDetails, IpcError> {
   return useQuery({
-    queryKey: [...queryKeys.stashes(repositoryId), "details", oid ?? ""],
+    queryKey: [...queryKeys.stashContent(repositoryId, oid ?? ""), "details"],
     queryFn: () => ipc.stashDetails(repositoryId, oid ?? ""),
     enabled: oid !== null,
     // A stash's content never changes; its oid identifies it.
@@ -78,7 +86,7 @@ export function useStashFileDiff(
   contextLines: number,
 ): UseQueryResult<FileDiff, IpcError> {
   return useQuery({
-    queryKey: [...queryKeys.stashes(repositoryId), "diff", oid, path ?? "", contextLines],
+    queryKey: [...queryKeys.stashContent(repositoryId, oid), "diff", path ?? "", contextLines],
     queryFn: () => ipc.stashFileDiff(repositoryId, oid, path ?? "", contextLines),
     enabled: path !== null,
     staleTime: Infinity,
@@ -86,7 +94,7 @@ export function useStashFileDiff(
   });
 }
 
-export type StashRequest =
+type StashRequest =
   | { kind: "create"; message: string | null; includeUntracked: boolean }
   | { kind: "apply"; oid: string; pop: boolean; label: string }
   | { kind: "drop"; oid: string; label: string };
@@ -96,7 +104,7 @@ export type StashOutcome =
   | { kind: "integration"; result: IntegrationResult }
   | { kind: "stashes"; stashes: StashEntry[] };
 
-export function describeStashRequest(request: StashRequest): string {
+function describeStashRequest(request: StashRequest): string {
   switch (request.kind) {
     case "create":
       return request.includeUntracked ? "Stash changes and untracked files" : "Stash changes";
@@ -120,17 +128,24 @@ export function useStashOperation(repositoryId: number): UseMutationResult<Stash
           return { kind: "stashes", stashes: await ipc.dropStash(repositoryId, request.oid) };
       }
     },
-    meta: { operation: "Stash", describe: (variables: unknown) => describeStashRequest(variables as StashRequest) },
+    meta: {
+      operation: "Stash",
+      repositoryId,
+      describe: (variables: unknown) => describeStashRequest(variables as StashRequest),
+    },
     onSuccess: (outcome: StashOutcome) => {
       if (outcome.kind === "status") client.setQueryData(queryKeys.status(repositoryId), outcome.status);
       if (outcome.kind === "integration") client.setQueryData(queryKeys.status(repositoryId), outcome.result.status);
       if (outcome.kind === "stashes") client.setQueryData(queryKeys.stashes(repositoryId), outcome.stashes);
     },
-    onSettled: () => {
+    onSettled: (_data, _error, request) => {
       void client.invalidateQueries({ queryKey: queryKeys.stashes(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+      // Dropping a stash only updates refs/stash and never touches the working tree or index.
+      if (request.kind !== "drop") {
+        void client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.diffs(repositoryId) });
+        void client.invalidateQueries({ queryKey: queryKeys.totals(repositoryId) });
+      }
     },
   });
 }
@@ -143,12 +158,12 @@ export function useWorktrees(repositoryId: number | null): UseQueryResult<Worktr
   });
 }
 
-export type WorktreeRequest =
+type WorktreeRequest =
   | { kind: "add"; path: string; branch: string | null; newBranch: string | null; commit: string | null }
   | { kind: "remove"; path: string; force: boolean }
   | { kind: "prune" };
 
-export function describeWorktreeRequest(request: WorktreeRequest): string {
+function describeWorktreeRequest(request: WorktreeRequest): string {
   switch (request.kind) {
     case "add":
       return `Add worktree ${request.path}`;
@@ -178,12 +193,16 @@ export function useWorktreeOperation(repositoryId: number): UseMutationResult<Wo
           return ipc.pruneWorktrees(repositoryId);
       }
     },
-    meta: { operation: "Worktree", describe: (variables: unknown) => describeWorktreeRequest(variables as WorktreeRequest) },
+    meta: {
+      operation: "Worktree",
+      repositoryId,
+      describe: (variables: unknown) => describeWorktreeRequest(variables as WorktreeRequest),
+    },
     onSuccess: (worktrees: Worktree[]) => client.setQueryData(queryKeys.worktrees(repositoryId), worktrees),
     onSettled: () => {
       // A new branch may have been created for the worktree.
       void client.invalidateQueries({ queryKey: queryKeys.refs(repositoryId) });
-      void client.invalidateQueries({ queryKey: queryKeys.logAll(repositoryId) });
+      void reloadLog(client, repositoryId);
     },
   });
 }

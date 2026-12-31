@@ -21,7 +21,7 @@ export type CloneSource = "address" | "github";
 /** How large text and everything else is drawn. */
 export const SCALES: readonly number[] = [0.9, 1, 1.1, 1.25, 1.5];
 
-export interface PanelLimits {
+interface PanelLimits {
   min: number;
   max: number;
   initial: number;
@@ -48,7 +48,7 @@ export function lineHeightFor(personality: Personality): number {
   return personality === "deep" ? 20 : 24;
 }
 
-export interface PreferencesState {
+interface PreferencesState {
   personality: Personality;
   motion: MotionPreference;
   zoom: Zoom;
@@ -100,7 +100,9 @@ export const usePreferences = create<PreferencesState>()(
       setAutoFetch: (autoFetch: boolean) => set({ autoFetch }),
       setCloneSource: (cloneSource: CloneSource) => set({ cloneSource }),
       setParentFolder: (parentFolder: string) => set({ parentFolder }),
-      setScale: (scale: number) => set({ scale }),
+      setScale: (scale: number) => {
+        if (SCALES.includes(scale)) set({ scale });
+      },
       stepScale: (step: 1 | -1) => set((state) => ({ scale: SCALES[SCALES.indexOf(state.scale) + step] ?? state.scale })),
       setPersonality: (personality: Personality) => set({ personality }),
       togglePersonality: () => set((state) => ({ personality: state.personality === "quiet" ? "deep" : "quiet" })),
@@ -119,9 +121,12 @@ export const usePreferences = create<PreferencesState>()(
       version: 3,
       storage: createJSONStorage(() => localStorage),
       migrate: (persisted: unknown) => {
-        const old = (persisted ?? {}) as { density?: unknown; personality?: unknown };
+        if (typeof persisted !== "object" || persisted === null || Array.isArray(persisted)) {
+          return { personality: "quiet" };
+        }
+        const old = persisted as { density?: unknown; personality?: unknown };
         const personality: unknown = old.personality ?? (old.density === "compact" ? "deep" : "quiet");
-        return { ...(persisted as object), personality };
+        return { ...old, personality };
       },
       partialize: (state) => ({
         personality: state.personality,

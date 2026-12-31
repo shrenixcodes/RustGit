@@ -72,6 +72,19 @@ describe("preferences", () => {
     expect(usePreferences.getState().scale).toBe(1);
   });
 
+  it("ignores invalid values passed to setScale", () => {
+    usePreferences.getState().setScale(1.25);
+    expect(usePreferences.getState().scale).toBe(1.25);
+    usePreferences.getState().setScale(99);
+    expect(usePreferences.getState().scale).toBe(1.25);
+  });
+
+  it("handles non-object persisted state safely during migration", async () => {
+    localStorage.setItem("rustgit.preferences", JSON.stringify({ state: null, version: 1 }));
+    await usePreferences.persist.rehydrate();
+    expect(usePreferences.getState().personality).toBe("quiet");
+  });
+
   it("fetches automatically unless it was turned off", async () => {
     localStorage.setItem("rustgit.preferences", JSON.stringify({ state: {}, version: 3 }));
     await usePreferences.persist.rehydrate();

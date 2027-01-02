@@ -127,6 +127,15 @@ describe("layoutCommits", () => {
     expect(state.lanes).toEqual(["b"]);
   });
 
+  it("resumes HEAD's first-parent chain when another branch reached its parent first", () => {
+    const first = layoutCommits([c("head", "main", "side"), c("side", "base")], initialLayoutState("head"));
+    const next = layoutCommits([c("main", "base"), c("base")], first.state);
+    expect(first.state.nextHeadOid).toBe("main");
+    expect(next.rows.map(({ lane, color }) => [lane, color])).toEqual([[0, 0], [0, 0]]);
+    expect(next.rows[1]?.incoming.map((line) => line.lane)).toEqual([0, 1]);
+    expect(next.state.nextHeadOid).toBeNull();
+  });
+
   it("lays out ten thousand commits quickly", () => {
     // A long history with a feature branch merged every 10 commits.
     const commits: GraphCommit[] = [];

@@ -21,7 +21,6 @@ export function condenseHistory(commits: readonly GraphCommit[], important: Read
 
   // Parents come after children, so a backwards pass resolves every chain once.
   const nearest: Map<string, { oid: string | null; skipped: number }> = new Map();
-  const index: Map<string, number> = new Map(commits.map((commit, i) => [commit.oid, i]));
   for (let i = commits.length - 1; i >= 0; i -= 1) {
     const commit: GraphCommit = commits[i] as GraphCommit;
     if (keep(commit)) {
@@ -29,7 +28,7 @@ export function condenseHistory(commits: readonly GraphCommit[], important: Read
     } else {
       // A non-kept commit has exactly one parent.
       const parent: string = commit.parents[0] as string;
-      const below = index.has(parent) ? nearest.get(parent) : undefined;
+      const below = nearest.get(parent);
       nearest.set(commit.oid, { oid: below?.oid ?? null, skipped: (below?.skipped ?? 0) + 1 });
     }
   }
@@ -41,7 +40,7 @@ export function condenseHistory(commits: readonly GraphCommit[], important: Read
     let hidden = 0;
     let open = false;
     for (const parent of commit.parents) {
-      const target = index.has(parent) ? nearest.get(parent) : undefined;
+      const target = nearest.get(parent);
       if (target?.oid == null) {
         open = true;
         continue;

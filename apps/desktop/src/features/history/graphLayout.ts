@@ -49,8 +49,8 @@ export interface LayoutState {
   /** Commit id each lane expects next; null for a free lane. */
   lanes: Array<string | null>;
   colors: number[];
-  /** Commits on the first-parent chain of `headOid`, which keep color 0. */
-  headChain: Set<string>;
+  /** In topological order only the next commit on HEAD's first-parent chain can still appear. */
+  nextHeadOid: string | null;
   nextColor: number;
   /**
    * Lane 0 is held for HEAD from the start so newer branch tips (unmerged
@@ -67,7 +67,7 @@ export function initialLayoutState(headOid: string | null): LayoutState {
   return {
     lanes: headOid === null ? [] : [headOid],
     colors: headOid === null ? [] : [0],
-    headChain: new Set(headOid === null ? [] : [headOid]),
+    nextHeadOid: headOid,
     nextColor: 1,
     headPending: headOid !== null,
   };
@@ -77,7 +77,7 @@ function copyState(state: LayoutState): LayoutState {
   return {
     lanes: [...state.lanes],
     colors: [...state.colors],
-    headChain: new Set(state.headChain),
+    nextHeadOid: state.nextHeadOid,
     nextColor: state.nextColor,
     headPending: state.headPending,
   };
@@ -91,7 +91,7 @@ function allocateLane(state: LayoutState, oid: string, avoid: number): number {
     state.colors.push(0);
   }
   state.lanes[index] = oid;
-  if (state.headChain.has(oid)) {
+  if (oid === state.nextHeadOid) {
     state.colors[index] = 0;
   } else {
     state.colors[index] = state.nextColor;
@@ -126,12 +126,10 @@ export function layoutCommits(
     if (lane < 0) {
       lane = allocateLane(state, commit.oid, -1);
     }
-    if (state.headChain.has(commit.oid)) {
+    const onHeadChain = commit.oid === state.nextHeadOid;
+    if (onHeadChain) {
       state.colors[lane] = 0;
-      const firstParent: string | undefined = commit.parents[0];
-      if (firstParent !== undefined) {
-        state.headChain.add(firstParent);
-      }
+      state.nextHeadOid = commit.parents[0] ?? null;
     }
     const color: number = state.colors[lane] ?? 0;
 
@@ -163,7 +161,7 @@ export function layoutCommits(
     } else {
       const existing: number = state.lanes.indexOf(firstParent);
       // HEAD's first-parent line keeps its lane; other lines converge into it at the parent.
-      const keepLane: boolean = state.headChain.has(commit.oid) && lane < existing;
+      const keepLane: boolean = onHeadChain && lane < existing;
       if (existing >= 0 && existing !== lane && !keepLane) {
         // Another lane already waits for this parent: join it and free ours.
         // The way there still belongs to this branch and keeps its colour.

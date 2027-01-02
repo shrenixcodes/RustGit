@@ -31,6 +31,7 @@ export function ReadOnlyDiff({ diff, height }: { diff: UseQueryResult<FileDiff, 
 
   const language: Language | null = languageOf(data?.path ?? "");
   const hunks: readonly DiffHunk[] = data?.hunks ?? [];
+  const numbers = numbersOf(hunks);
   const more: number = rows.length - limit;
 
   return (
@@ -57,7 +58,7 @@ export function ReadOnlyDiff({ diff, height }: { diff: UseQueryResult<FileDiff, 
               const rowHunk = hunks[row.hunkIndex] as DiffHunk;
               return (
                 <div key={index}>
-                  <DiffRowCells hunk={rowHunk} row={row} language={language} numbers={numbersOf(rowHunk, hunks)} />
+                  <DiffRowCells hunk={rowHunk} row={row} language={language} numbers={numbers} />
                 </div>
               );
             }

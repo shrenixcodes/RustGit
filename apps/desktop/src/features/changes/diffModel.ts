@@ -65,13 +65,14 @@ export function pairChanges(lines: readonly DiffLine[]): Map<number, number> {
       index += 1;
       continue;
     }
-    const deletes: number[] = [];
-    while (lines[index]?.kind === "delete") deletes.push(index++);
-    const adds: number[] = [];
-    while (lines[index]?.kind === "add") adds.push(index++);
-    for (let k = 0; k < Math.min(deletes.length, adds.length); k += 1) {
-      partner.set(deletes[k] as number, adds[k] as number);
-      partner.set(adds[k] as number, deletes[k] as number);
+    let deletion = index;
+    while (lines[index]?.kind === "delete") index++;
+    const additions = index;
+    while (deletion < additions && lines[index]?.kind === "add") {
+      partner.set(deletion, index);
+      partner.set(index, deletion);
+      deletion++;
+      index++;
     }
   }
   return partner;
@@ -79,20 +80,19 @@ export function pairChanges(lines: readonly DiffLine[]): Map<number, number> {
 
 function lineRefs(hunk: DiffHunk): LineRef[] {
   const partner: Map<number, number> = pairChanges(hunk.lines);
-  return hunk.lines.map((line: DiffLine, lineIndex: number) => {
-    const other: number | undefined = partner.get(lineIndex);
-    let words: WordRange | null = null;
-    if (other !== undefined) {
-      const otherLine: DiffLine = hunk.lines[other] as DiffLine;
-      const ranges = line.kind === "delete" ? changedRange(line.content, otherLine.content) : changedRange(otherLine.content, line.content);
-      if (ranges !== null) words = line.kind === "delete" ? ranges[0] : ranges[1];
-    }
-    return { lineIndex, line, words };
-  });
+  const refs: LineRef[] = hunk.lines.map((line, lineIndex) => ({ lineIndex, line, words: null }));
+  for (const ref of refs) {
+    if (ref.line.kind !== "delete") continue;
+    const match = partner.get(ref.lineIndex);
+    if (match === undefined) continue;
+    const added = refs[match] as LineRef;
+    const ranges = changedRange(ref.line.content, added.line.content);
+    if (ranges !== null) [ref.words, added.words] = ranges;
+  }
+  return refs;
 }
 
-function splitRows(side: WorkingDiffSide, hunkIndex: number, refs: readonly LineRef[]): CanvasRow[] {
-  const rows: CanvasRow[] = [];
+function appendSplitRows(rows: CanvasRow[], side: WorkingDiffSide, hunkIndex: number, refs: readonly LineRef[]): void {
   let index = 0;
   while (index < refs.length) {
     const ref: LineRef = refs[index] as LineRef;
@@ -101,15 +101,15 @@ function splitRows(side: WorkingDiffSide, hunkIndex: number, refs: readonly Line
       index += 1;
       continue;
     }
-    const deletes: LineRef[] = [];
-    while (refs[index]?.line.kind === "delete") deletes.push(refs[index++] as LineRef);
-    const adds: LineRef[] = [];
-    while (refs[index]?.line.kind === "add") adds.push(refs[index++] as LineRef);
-    for (let k = 0; k < Math.max(deletes.length, adds.length); k += 1) {
-      rows.push({ kind: "split", side, hunkIndex, left: deletes[k] ?? null, right: adds[k] ?? null });
+    let deletion = index;
+    while (refs[index]?.line.kind === "delete") index++;
+    const additions = index;
+    while (deletion < additions || refs[index]?.line.kind === "add") {
+      const left = deletion < additions ? (refs[deletion++] as LineRef) : null;
+      const right = refs[index]?.line.kind === "add" ? (refs[index++] as LineRef) : null;
+      rows.push({ kind: "split", side, hunkIndex, left, right });
     }
   }
-  return rows;
 }
 
 /** Rows of a diff that was shown before: the same objects, so that lines that did not change are not drawn again. */
@@ -134,14 +134,17 @@ function buildRows(diff: FileDiff, layout: DiffLayout): CanvasRow[] {
   diff.hunks.forEach((hunk: DiffHunk, hunkIndex: number) => {
     rows.push({ kind: "hunk", side, hunkIndex, hunk });
     const refs: LineRef[] = lineRefs(hunk);
-    const lines: CanvasRow[] = beside ? splitRows(side, hunkIndex, refs) : refs.map((ref) => ({ kind: "line", side, hunkIndex, ...ref }));
-    // Not `push(...lines)`: a hunk can have more lines than a call can have arguments.
-    for (const line of lines) rows.push(line);
+    if (beside) {
+      appendSplitRows(rows, side, hunkIndex, refs);
+    } else {
+      for (const ref of refs) rows.push({ kind: "line", side, hunkIndex, ...ref });
+    }
   });
   return rows;
 }
 
 /** Builds the canvas rows for the staged and not-staged diffs of one file. */
-export function buildCanvasRows(diffs: ReadonlyArray<FileDiff>, layout: DiffLayout): CanvasRow[] {
+export function buildCanvasRows(diffs: ReadonlyArray<FileDiff>, layout: DiffLayout): readonly CanvasRow[] {
+  if (diffs.length === 1 && diffs[0]) return rowsOf(diffs[0], layout);
   return diffs.flatMap((diff) => rowsOf(diff, layout));
 }

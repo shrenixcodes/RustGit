@@ -55,6 +55,16 @@ describe("buildReviewRows", () => {
     expect(code.map((row) => row.first)).toEqual([true, false, false]);
   });
 
+  it("aligns line numbers across a deletion on one side and an insertion on the other", () => {
+    const removed = diff("a", "staged", { hunks: [{ ...hunk, newLines: 0, lines: hunk.lines.slice(0, 1) }] });
+    const added = diff("a", "unstaged", { hunks: [{ ...hunk, oldLines: 0, lines: hunk.lines.slice(1) }] });
+    const numbers = (...diffs: FileDiff[]) => build([file("a", { staged: "modified" })], ["a"], { a: read(...diffs) })
+      .flatMap((row) => row.kind === "code" ? [row.numbers] : []);
+    expect(numbers(removed)).toEqual(["old", "old"]);
+    expect(numbers(added)).toEqual(["new", "new"]);
+    expect(numbers(removed, added)).toEqual(["both", "both", "both", "both"]);
+  });
+
   it("counts the hunks of both sides of a file", () => {
     const rows = build([file("a", { staged: "modified" })], ["a"], { a: read(diff("a", "staged"), diff("a", "unstaged", { hunks: [hunk, { ...hunk, newStart: 9, oldStart: 9 }] })) });
     const hunks = rows.filter((row) => row.kind === "code" && row.row.kind === "hunk");

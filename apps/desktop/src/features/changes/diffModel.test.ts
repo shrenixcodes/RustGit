@@ -93,6 +93,21 @@ describe("buildCanvasRows", () => {
     expect(onlyAdded?.kind === "split" && [onlyAdded.left, onlyAdded.right?.line.content]).toEqual([null, "let y = 3;"]);
   });
 
+  it("keeps word ranges aligned across unequal change runs and unpaired lines", () => {
+    const shown = diff("unstaged", [
+      line("add", "intro"), line("delete", "let café = 1;"), line("delete", "remove"),
+      line("add", "let café = 200;"), line("context", "end"), line("delete", "tail"),
+    ]);
+    const rows = buildCanvasRows([shown], "split").filter((row) => row.kind === "split");
+    expect(rows.map(({ left, right }) => [left?.lineIndex, right?.lineIndex])).toEqual([
+      [undefined, 0], [1, 3], [2, undefined], [4, 4], [5, undefined],
+    ]);
+    const unified = buildCanvasRows([shown], "unified").filter((row) => row.kind === "line");
+    expect(unified.map((row) => row.words)).toEqual([null, { start: 11, end: 12 }, null, { start: 11, end: 14 }, null, null]);
+    expect(rows[1]?.left?.words).toEqual(unified[1]?.words);
+    expect(rows[1]?.right?.words).toEqual(unified[3]?.words);
+  });
+
   it("gives a file that is new or gone the whole width", () => {
     const oneSided = (kind: "add" | "delete"): FileDiff =>
       diff("unstaged", [line(kind, "one"), line(kind, "two")], {

@@ -122,6 +122,7 @@ export function buildReviewRows({ files, open, layout, diffs, folders }: ReviewS
     // A side that failed to load does not hide the side that did.
     const both: boolean = sidesOf(file).length > 1;
     const allHunks: DiffHunk[] = entry.diffs.flatMap((diff) => diff.hunks);
+    const numbers = numbersOf(allHunks);
     const setSize: number = allHunks.length;
     let position = 0;
     for (const diff of entry.diffs) {
@@ -138,7 +139,6 @@ export function buildReviewRows({ files, open, layout, diffs, folders }: ReviewS
           return;
         }
         const hunk = diff.hunks[row.hunkIndex] as DiffHunk;
-        const numbers: "both" | "old" | "new" = numbersOf(hunk, allHunks);
         if (row.kind === "hunk") {
           [place, start, position] = [placeOf(path, side, hunk).line, index, position + 1];
           out.push({ kind: "code", key: `d:${path}:${side}:${place}:${index - start}`, path, hunk, row, first: index === 1, numbers, position, setSize });

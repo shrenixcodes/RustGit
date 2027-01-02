@@ -58,15 +58,9 @@ interface DiffTextProps {
  * Which line numbers say something: a new file has no old lines, and nothing is left of a deleted one.
  * Passing all hunks of the file keeps pure-insertion and pure-deletion hunks aligned with modified neighbors.
  */
-export const numbersOf = (hunk: DiffHunk, allHunks?: readonly DiffHunk[]): "both" | "old" | "new" => {
-  if (allHunks !== undefined && allHunks.length > 0) {
-    const hasOld: boolean = allHunks.some((candidate) => candidate.oldLines > 0);
-    const hasNew: boolean = allHunks.some((candidate) => candidate.newLines > 0);
-    if (hasOld && hasNew) return "both";
-    if (!hasOld && hasNew) return "new";
-    if (hasOld && !hasNew) return "old";
-  }
-  return hunk.oldLines === 0 ? "new" : hunk.newLines === 0 ? "old" : "both";
+export const numbersOf = (hunks: readonly DiffHunk[]): "both" | "old" | "new" => {
+  if (!hunks.some((hunk) => hunk.oldLines > 0)) return "new";
+  return hunks.some((hunk) => hunk.newLines > 0) ? "both" : "old";
 };
 
 /** A line of a diff, the same wherever one is shown. What happened to it can be read from the sign and from the tint. */

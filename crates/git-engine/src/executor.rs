@@ -222,21 +222,11 @@ impl GitExecutor {
         let mut child: Child = self.spawn_with(cwd, &args, false, true)?;
         let stderr_reader: JoinHandle<Vec<u8>> = read_all_in_thread(child.stderr.take());
 
-        let mut stdout: Vec<u8> = Vec::new();
-        let mut truncated: bool = false;
-        if let Some(mut pipe) = child.stdout.take() {
-            let mut chunk: [u8; 8192] = [0; 8192];
-            while let Some(read) = read_chunk(&mut pipe, &mut chunk) {
-                let remaining: usize = max_stdout_bytes.saturating_sub(stdout.len());
-                if read > remaining {
-                    stdout.extend_from_slice(&chunk[..remaining]);
-                    truncated = true;
-                    break;
-                }
-                stdout.extend_from_slice(&chunk[..read]);
-            }
-            drop(pipe);
-        }
+        let (stdout, truncated) = child
+            .stdout
+            .take()
+            .map(|pipe| read_capped(pipe, max_stdout_bytes))
+            .unwrap_or_default();
         if truncated {
             kill_process_tree(&mut child);
         }
@@ -476,6 +466,25 @@ fn read_all_in_thread<R: Read + Send + 'static>(pipe: Option<R>) -> JoinHandle<V
     })
 }
 
+/// Grow normally for small reads, but avoid doubling past the cap on the last allocation.
+fn read_capped(mut pipe: impl Read, cap: usize) -> (Vec<u8>, bool) {
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    while let Some(read) = read_chunk(&mut pipe, &mut chunk) {
+        let remaining = cap - bytes.len();
+        let take = read.min(remaining);
+        if bytes.len() + take > bytes.capacity() && bytes.capacity() > cap / 2 {
+            bytes.reserve_exact(remaining);
+        }
+        bytes.extend_from_slice(&chunk[..take]);
+        // At exactly the cap we still need one read to distinguish EOF from truncation.
+        if read > remaining {
+            return (bytes, true);
+        }
+    }
+    (bytes, false)
+}
+
 /// Reads one chunk, retrying on `Interrupted` (EINTR) so signals never look like EOF.
 fn read_chunk<R: Read>(pipe: &mut R, chunk: &mut [u8]) -> Option<usize> {
     loop {
@@ -628,6 +637,21 @@ mod tests {
             .expect("capped --version");
         assert!(capped.truncated);
         assert_eq!(capped.output.stdout.len(), 4);
+    }
+
+    #[test]
+    fn capped_reads_stop_at_the_limit_without_doubling_the_last_buffer() {
+        let cap = crate::diff::SINGLE_DIFF_CAPTURE_CAP;
+        let input = vec![42; cap + 1];
+        for len in [cap - 1, cap, cap + 1] {
+            let (bytes, truncated) = read_capped(&input[..len], cap);
+            assert_eq!(bytes, &input[..len.min(cap)]);
+            assert_eq!(truncated, len > cap);
+            assert!(bytes.capacity() <= cap);
+        }
+        let (small, truncated) = read_capped(&b"tiny"[..], cap);
+        assert!(!truncated);
+        assert!(small.capacity() < 8192);
     }
 
     #[test]

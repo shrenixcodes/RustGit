@@ -71,46 +71,38 @@ export const queryKeys = {
   githubLogin: (repositoryId: number, email: string) => ["repositories", repositoryId, "github-login", email] as const,
 };
 
-interface StatusRefreshTracker {
-  seq: number;
-  byRepo: Map<number, Map<string, number>>;
+interface PendingStatusRead {
+  repositoryId: number;
+  paths: readonly string[] | null;
+  refreshed: Set<string>;
 }
 
-const statusTrackers: WeakMap<QueryClient, StatusRefreshTracker> = new WeakMap();
+const pendingReads = new WeakMap<QueryClient, Set<PendingStatusRead>>();
 
-function trackerFor(client: QueryClient): StatusRefreshTracker {
-  let tracker = statusTrackers.get(client);
-  if (tracker === undefined) {
-    tracker = { seq: 0, byRepo: new Map() };
-    statusTrackers.set(client, tracker);
-  }
-  return tracker;
-}
-
-/** Monotonic version before a status refetch so callers can skip diffs `followStatus` already refreshed. */
-export function statusRefreshVersion(client: QueryClient, repositoryId: number): number {
-  const repoMap = statusTrackers.get(client)?.byRepo.get(repositoryId);
-  if (repoMap === undefined) return 0;
-  let latest = 0;
-  for (const version of repoMap.values()) {
-    if (version > latest) latest = version;
-  }
-  return latest;
-}
-
-/** Paths whose diffs and folders `followStatus` already refreshed strictly after `sinceVersion`. */
-export function pathsRefreshedByStatusSince(
+/** Read status first and skip diffs already refreshed during this particular watcher event. */
+export async function refreshWorktree(
   client: QueryClient,
   repositoryId: number,
-  sinceVersion: number,
-): ReadonlySet<string> {
-  const repoMap = statusTrackers.get(client)?.byRepo.get(repositoryId);
-  const refreshed: Set<string> = new Set();
-  if (repoMap === undefined) return refreshed;
-  for (const [path, version] of repoMap.entries()) {
-    if (version > sinceVersion) refreshed.add(path);
+  paths: readonly string[] | null,
+): Promise<void> {
+  const pending = pendingReads.get(client);
+  const read: PendingStatusRead = { repositoryId, paths, refreshed: new Set() };
+  pending?.add(read);
+  try {
+    await client.invalidateQueries({ queryKey: queryKeys.status(repositoryId) });
+  } finally {
+    pending?.delete(read);
   }
-  return refreshed;
+  if (paths !== null) {
+    refreshPaths(client, repositoryId, paths.filter((path) => !read.refreshed.has(path)));
+    return;
+  }
+  // More files were edited than the watcher could name.
+  void client.invalidateQueries({
+    queryKey: queryKeys.diffs(repositoryId),
+    predicate: ({ queryKey }) => !read.refreshed.has(queryKey[3] as string),
+  });
+  void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(repositoryId) });
 }
 
 /** Extracts a repository id from mutation metadata or variables when one is present. */
@@ -212,18 +204,28 @@ export function refreshPaths(client: QueryClient, repositoryId: number, paths: r
 }
 
 /** What Git says about a file. As long as that stays the same and nobody edits the file, so do its diffs. */
-function signature(file: FileStatus): string {
-  return [file.staged, file.unstaged, file.conflicted, file.originalPath, file.untrackedCount, file.indexId].join("|");
+function sameStatus(previous: FileStatus | undefined, file: FileStatus): boolean {
+  if (previous === file) return true;
+  return (
+    previous !== undefined &&
+    previous.staged === file.staged &&
+    previous.unstaged === file.unstaged &&
+    previous.conflicted === file.conflicted &&
+    previous.originalPath === file.originalPath &&
+    previous.untrackedCount === file.untrackedCount &&
+    previous.indexId === file.indexId
+  );
 }
 
 /** The files that Git says something else about now, with what it says; null when they are not changed any more. */
 function changedFiles(before: StatusSnapshot, after: StatusSnapshot): Map<string, FileStatus | null> {
-  const known: Map<string, string> = new Map(before.files.map((file) => [file.path, signature(file)]));
+  const known = new Map<string, FileStatus>();
+  for (const file of before.files) known.set(file.path, file);
   const changed: Map<string, FileStatus | null> = new Map();
   for (const file of after.files) {
     // What is staged is compared with the last commit.
     const otherBase: boolean = file.staged !== null && before.branch.oid !== after.branch.oid;
-    if (otherBase || known.get(file.path) !== signature(file)) changed.set(file.path, file);
+    if (otherBase || !sameStatus(known.get(file.path), file)) changed.set(file.path, file);
     known.delete(file.path);
   }
   for (const path of known.keys()) changed.set(path, null);
@@ -236,32 +238,34 @@ function changedFiles(before: StatusSnapshot, after: StatusSnapshot): Map<string
  */
 function followStatus(client: QueryClient): void {
   const last: Map<string, StatusSnapshot> = new Map();
-  const tracker = trackerFor(client);
+  const pending = new Set<PendingStatusRead>();
+  pendingReads.set(client, pending);
   client.getQueryCache().subscribe((event) => {
     const { queryKey, queryHash, state } = event.query;
     if (queryKey[0] !== "repositories" || queryKey[2] !== "status") return;
     const repositoryId = queryKey[1] as number;
     if (event.type === "removed") {
       last.delete(queryHash);
-      tracker.byRepo.delete(repositoryId);
+      for (const read of pending) if (read.repositoryId === repositoryId) read.refreshed.clear();
       return;
     }
     if (event.type !== "updated" || event.action.type !== "success") return;
     const before: StatusSnapshot | undefined = last.get(queryHash);
     const after = state.data as StatusSnapshot;
     last.set(queryHash, after);
-    if (before === undefined || before === after) return;
+    if (before === undefined || (before.files === after.files && before.branch.oid === after.branch.oid)) return;
     const changed = changedFiles(before, after);
     if (changed.size === 0) return;
 
-    // Record the refreshed paths so `invalidateForChange` skips refetching them a second time.
-    const version = ++tracker.seq;
-    let repoMap = tracker.byRepo.get(repositoryId);
-    if (repoMap === undefined) {
-      repoMap = new Map();
-      tracker.byRepo.set(repositoryId, repoMap);
+    // Overlapping reads each need only the paths changed since they started.
+    for (const read of pending) {
+      if (read.repositoryId !== repositoryId) continue;
+      if (read.paths === null) {
+        for (const path of changed.keys()) read.refreshed.add(path);
+      } else {
+        for (const path of read.paths) if (changed.has(path)) read.refreshed.add(path);
+      }
     }
-    for (const path of changed.keys()) repoMap.set(path, version);
 
     // A side that is not there any more is only marked, for when it comes back.
     const diffs = queryKeys.diffs(repositoryId);

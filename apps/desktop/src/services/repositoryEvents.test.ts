@@ -86,10 +86,11 @@ describe("invalidateForChange", () => {
     ]);
   });
 
-  it("refreshes commit context only once when HEAD and config change together", async () => {
-    expect((await invalidatedKeys(["head", "config"])).filter(
-      (key) => JSON.stringify(key) === JSON.stringify(["repositories", 4, "commit-context"]),
-    )).toHaveLength(1);
+  it("refreshes commit context and refs once when HEAD and config change together", async () => {
+    const keys = await invalidatedKeys(["head", "config"]);
+    for (const key of [queryKeys.commitContext(4), queryKeys.refs(4)]) {
+      expect(keys.filter((candidate) => JSON.stringify(candidate) === JSON.stringify(key))).toHaveLength(1);
+    }
   });
 
   it("drops extra log pages before invalidating history when refs move", () => {
@@ -120,6 +121,37 @@ describe("invalidateForChange", () => {
     const isRead = (path: string): boolean | undefined => diffs()[0]?.predicate?.({ queryKey: ["repositories", 4, "diff", path, "unstaged", false] } as never);
     expect(isRead("a.rs")).toBe(true);
     expect(isRead("b.rs")).toBe(false);
+  });
+
+  it("deduplicates only the edits seen during each overlapping worktree read", async () => {
+    const client = createQueryClient();
+    const status = (...paths: string[]): StatusSnapshot => ({
+      branch: { head: "main", oid: "abc", upstream: null, ahead: 0, behind: 0 },
+      files: paths.map((path) => ({ path, originalPath: null, staged: null, unstaged: "modified", conflicted: false })),
+      inProgress: "none",
+    });
+    client.setQueryData(queryKeys.status(4), status());
+    client.setQueryData(queryKeys.status(5), status());
+    const spy = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
+    const paths = ["a.rs", "b.rs", "c.rs"];
+    invalidateForChange(client, { repositoryId: 4, scopes: ["worktree"], worktreePaths: paths });
+    client.setQueryData(queryKeys.status(4), status("a.rs"));
+    invalidateForChange(client, { repositoryId: 4, scopes: ["worktree"], worktreePaths: null });
+    client.setQueryData(queryKeys.status(4), status("a.rs", "b.rs"));
+    client.setQueryData(queryKeys.status(5), status("c.rs"));
+    spy.mockClear();
+    await Promise.resolve();
+    const refreshed = () => spy.mock.calls.flatMap(([filters]) =>
+      filters?.queryKey?.[2] === "diff"
+        ? [paths.filter((path) => filters.predicate?.({ queryKey: queryKeys.diff(4, path, "unstaged", false) } as never) ?? true)]
+        : [],
+    );
+    expect(refreshed()).toEqual([["c.rs"], ["a.rs", "c.rs"]]);
+    spy.mockClear();
+    invalidateForChange(client, { repositoryId: 4, scopes: ["worktree"], worktreePaths: paths });
+    await Promise.resolve();
+    expect(refreshed()).toEqual([paths]);
+    client.clear();
   });
 
   it("skips a duplicate diff refetch when followStatus already refreshed the changed file", async () => {

@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { listenTauriEvent } from "./events";
 import { ipc } from "./ipc";
-import { pathsRefreshedByStatusSince, queryKeys, refreshPaths, reloadLog, statusRefreshVersion } from "./queryClient";
+import { queryKeys, refreshWorktree, reloadLog } from "./queryClient";
 import type { ChangeScope, RepositoryChangedEvent } from "./types";
 
 /**
@@ -12,45 +12,24 @@ import type { ChangeScope, RepositoryChangedEvent } from "./types";
 export function invalidateForChange(client: QueryClient, event: RepositoryChangedEvent): void {
   const id: number = event.repositoryId;
   const scopes: ReadonlySet<string> = new Set(event.scopes);
-  const beforeVersion: number = scopes.has("worktree") ? statusRefreshVersion(client, id) : 0;
   // Also after a push or fetch in a terminal: how far the branch is ahead or behind is part of it.
-  const read: Promise<void> = client.invalidateQueries({ queryKey: queryKeys.status(id) });
+  if (scopes.has("worktree")) void refreshWorktree(client, id, event.worktreePaths ?? null);
+  else void client.invalidateQueries({ queryKey: queryKeys.status(id) });
   if (scopes.has("worktree") || scopes.has("index") || scopes.has("head")) {
     void client.invalidateQueries({ queryKey: queryKeys.totals(id) });
-  }
-  if (scopes.has("worktree")) {
-    // The status first, so that no diff is asked for of a file that is not changed any more,
-    // and files `followStatus` already refreshed during `read` are not refetched a second time.
-    void read.then(() => {
-      const alreadyRefreshed = pathsRefreshedByStatusSince(client, id, beforeVersion);
-      if (event.worktreePaths != null) {
-        const remaining = event.worktreePaths.filter((path) => !alreadyRefreshed.has(path));
-        if (remaining.length > 0) refreshPaths(client, id, remaining);
-        return;
-      }
-      // More files were edited than the event can name.
-      void client.invalidateQueries({
-        queryKey: queryKeys.diffs(id),
-        ...(alreadyRefreshed.size > 0
-          ? { predicate: ({ queryKey }) => !alreadyRefreshed.has(queryKey[3] as string) }
-          : {}),
-      });
-      void client.invalidateQueries({ queryKey: queryKeys.untrackedDirs(id) });
-    });
   }
   // It says who commits, and whether the last commit is on the remote already.
   if (scopes.has("head") || scopes.has("refs") || scopes.has("config")) {
     void client.invalidateQueries({ queryKey: queryKeys.commitContext(id) });
+    void client.invalidateQueries({ queryKey: queryKeys.refs(id) });
   }
   if (scopes.has("refs") || scopes.has("head")) {
-    void client.invalidateQueries({ queryKey: queryKeys.refs(id) });
     void reloadLog(client, id);
     // refs/stash is a ref; worktrees show their branch and HEAD.
     void client.invalidateQueries({ queryKey: queryKeys.stashes(id) });
     void client.invalidateQueries({ queryKey: queryKeys.worktrees(id) });
   }
   if (scopes.has("config")) {
-    void client.invalidateQueries({ queryKey: queryKeys.refs(id) });
     void client.invalidateQueries({ queryKey: queryKeys.remotes(id) });
   }
 }

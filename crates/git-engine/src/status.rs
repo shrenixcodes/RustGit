@@ -166,7 +166,7 @@ pub fn read_status(git: &GitExecutor, root: &Path) -> GitResult<StatusSnapshot> 
     )?;
     let mut snapshot: StatusSnapshot =
         parse_porcelain_v2_capped(&output.output.stdout, output.truncated)?;
-    snapshot.truncated = output.truncated;
+    drop(output);
     count_untracked_folders(git, root, &mut snapshot.files);
     snapshot.in_progress = in_progress(git, root)?;
     if snapshot.in_progress != InProgress::None {
@@ -225,19 +225,26 @@ pub fn list_untracked_directory(
         MAX_STATUS_BYTES,
         &[0],
     )?;
-    let snapshot: StatusSnapshot =
-        parse_porcelain_v2_capped(&output.output.stdout, output.truncated)?;
-    let mut files: Vec<String> = Vec::with_capacity(snapshot.files.len().min(limit));
-    let mut truncated: bool = output.truncated;
-    for entry in snapshot.files {
+    parse_untracked_directory(&output.output.stdout, output.truncated, limit)
+}
+
+fn parse_untracked_directory(
+    raw: &[u8],
+    capped: bool,
+    limit: usize,
+) -> GitResult<UntrackedDirectory> {
+    let mut files = Vec::new();
+    let mut truncated = capped;
+    // Keep validating the remaining records, including rename pairs, after filling the list.
+    visit_porcelain_v2(raw, capped, |entry| {
         if entry.unstaged == Some(ChangeKind::Untracked) && !entry.path.ends_with('/') {
-            if files.len() >= limit {
+            if files.len() < limit {
+                files.push(entry.path);
+            } else {
                 truncated = true;
-                break;
             }
-            files.push(entry.path);
         }
-    }
+    })?;
     Ok(UntrackedDirectory { files, truncated })
 }
 
@@ -247,18 +254,18 @@ pub fn list_untracked_directory(
 /// whose count may be incomplete is marked capped. Counting is best effort:
 /// if Git fails, the folders are shown without a count.
 fn count_untracked_folders(git: &GitExecutor, root: &Path, files: &mut [FileStatus]) {
-    let mut folders: Vec<(String, usize)> = files
+    let mut folders: Vec<usize> = files
         .iter()
         .enumerate()
         .filter(|(_, file)| {
             file.unstaged == Some(ChangeKind::Untracked) && file.path.ends_with('/')
         })
-        .map(|(index, file)| (file.path.clone(), index))
+        .map(|(index, _)| index)
         .collect();
     if folders.is_empty() {
         return;
     }
-    folders.sort();
+    folders.sort_unstable_by_key(|&index| (files[index].path.as_str(), index));
     for chunk in folders.chunks(UNTRACKED_COUNT_CHUNK) {
         let mut args: Vec<&str> = vec![
             LITERAL,
@@ -268,7 +275,7 @@ fn count_untracked_folders(git: &GitExecutor, root: &Path, files: &mut [FileStat
             "-z",
             "--",
         ];
-        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
+        args.extend(chunk.iter().map(|&index| files[index].path.as_str()));
         let output: CappedOutput = match git.run_capped(root, args, MAX_STATUS_BYTES, &[0]) {
             Ok(output) => output,
             Err(error) => {
@@ -286,14 +293,14 @@ fn count_untracked_folders(git: &GitExecutor, root: &Path, files: &mut [FileStat
             let entry: std::borrow::Cow<'_, str> = String::from_utf8_lossy(entry);
             // Folders are disjoint and sorted: the owner is the last one <= entry.
             let owner: usize =
-                chunk.partition_point(|(folder, _)| folder.as_str() <= entry.as_ref());
+                chunk.partition_point(|&index| files[index].path.as_str() <= entry.as_ref());
             if let Some(index) = owner.checked_sub(1)
-                && entry.starts_with(chunk[index].0.as_str())
+                && entry.starts_with(files[chunk[index]].path.as_str())
             {
                 counts[index] = counts[index].saturating_add(1);
             }
         }
-        for ((_, file_index), count) in chunk.iter().zip(counts) {
+        for (file_index, count) in chunk.iter().zip(counts) {
             let file: &mut FileStatus = &mut files[*file_index];
             file.untracked_count = Some(count.min(UNTRACKED_DIR_COUNT_CAP));
             file.untracked_count_capped = output.truncated || count >= UNTRACKED_DIR_COUNT_CAP;
@@ -307,6 +314,22 @@ pub fn parse_porcelain_v2(raw: &[u8]) -> GitResult<StatusSnapshot> {
 }
 
 fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSnapshot> {
+    let mut files = Vec::new();
+    let branch = visit_porcelain_v2(raw, truncated, |entry| files.push(entry))?;
+    Ok(StatusSnapshot {
+        branch,
+        files,
+        truncated,
+        ..StatusSnapshot::default()
+    })
+}
+
+/// Deliver one entry at a time so a directory listing never needs a full status snapshot.
+fn visit_porcelain_v2(
+    raw: &[u8],
+    truncated: bool,
+    mut visit: impl FnMut(FileStatus),
+) -> GitResult<BranchStatus> {
     let raw: &[u8] = if truncated {
         match raw.iter().rposition(|byte: &u8| *byte == 0) {
             Some(last_nul) => &raw[..=last_nul],
@@ -315,7 +338,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
     } else {
         raw
     };
-    let mut snapshot: StatusSnapshot = StatusSnapshot::default();
+    let mut branch = BranchStatus::default();
     let mut records = raw
         .split(|byte: &u8| *byte == 0)
         .filter(|record: &&[u8]| !record.is_empty())
@@ -324,7 +347,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
     while let Some(record) = records.next() {
         let record: &str = record.as_ref();
         if let Some(header) = record.strip_prefix("# ") {
-            parse_branch_header(header, &mut snapshot.branch)?;
+            parse_branch_header(header, &mut branch)?;
             continue;
         }
 
@@ -335,7 +358,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
             "1" => {
                 let fields: Vec<&str> = rest.splitn(8, ' ').collect();
                 let path: &str = field(&fields, 7, record)?;
-                snapshot.files.push(changed_entry(&fields, path, None));
+                visit(changed_entry(&fields, path, None));
             }
             "2" => {
                 let fields: Vec<&str> = rest.splitn(9, ' ').collect();
@@ -346,14 +369,12 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
                     }
                     return Err(parse_error(record));
                 };
-                snapshot
-                    .files
-                    .push(changed_entry(&fields, path, Some(original.into_owned())));
+                visit(changed_entry(&fields, path, Some(original.into_owned())));
             }
             "u" => {
                 let fields: Vec<&str> = rest.splitn(10, ' ').collect();
                 let path: &str = field(&fields, 9, record)?;
-                snapshot.files.push(FileStatus {
+                visit(FileStatus {
                     path: path.to_owned(),
                     original_path: None,
                     staged: None,
@@ -364,7 +385,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
                     untracked_count_capped: false,
                 });
             }
-            "?" => snapshot.files.push(FileStatus {
+            "?" => visit(FileStatus {
                 path: rest.to_owned(),
                 original_path: None,
                 staged: None,
@@ -380,7 +401,7 @@ fn parse_porcelain_v2_capped(raw: &[u8], truncated: bool) -> GitResult<StatusSna
         }
     }
 
-    Ok(snapshot)
+    Ok(branch)
 }
 
 fn parse_branch_header(header: &str, branch: &mut BranchStatus) -> GitResult<()> {
@@ -507,6 +528,31 @@ mod tests {
         let detached: StatusSnapshot =
             parse_porcelain_v2(b"# branch.oid abc\0# branch.head (detached)\0").expect("parses");
         assert_eq!(detached.branch.head, None);
+    }
+
+    #[test]
+    fn listing_limits_only_complete_untracked_files_and_validates_the_rest() {
+        let raw = b"? dir/ a\0! dir/ignored\0? dir/sub/\0\
+                    2 R. N... 100644 100644 100644 aaa bbb R100 dir/new\0? dir/old\0\
+                    ? dir/b\0";
+        let exact = parse_untracked_directory(raw, false, 2).expect("exact limit");
+        assert_eq!(exact.files, ["dir/ a", "dir/b"]);
+        assert!(!exact.truncated);
+        let short = parse_untracked_directory(raw, false, 1).expect("extra file");
+        assert_eq!(short.files, ["dir/ a"]);
+        assert!(short.truncated);
+        assert!(parse_untracked_directory(b"? a\0? b\0x bad\0", false, 1).is_err());
+    }
+
+    #[test]
+    fn capped_listing_omits_partial_paths_and_incomplete_renames() {
+        let raw = b"? dir/a\x002 R. N... 100644 100644 100644 aaa bbb R100 dir/new\0dir/ol";
+        let listing = parse_untracked_directory(raw, true, 10).expect("capped rename");
+        assert_eq!(listing.files, ["dir/a"]);
+        assert!(listing.truncated);
+        let partial = parse_untracked_directory(b"? dir/cut", true, 10).expect("cut path");
+        assert!(partial.files.is_empty());
+        assert!(partial.truncated);
     }
 
     #[test]

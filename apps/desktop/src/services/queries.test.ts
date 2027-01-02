@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { onlineManager, QueryObserver, type QueryClient } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MutationObserver, onlineManager, QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { createQueryClient, queryKeys } from "./queries";
 import { useActivity } from "../stores/activity";
 import type { ChangeKind, FileStatus, StatusSnapshot, WorkingDiffSide } from "./types";
 
 afterEach(() => {
+  vi.useRealTimers();
   onlineManager.setOnline(true);
   useActivity.setState({ operations: [], unseenFailures: 0 });
 });
@@ -72,6 +73,38 @@ describe("when the status of a repository is replaced", () => {
 });
 
 describe("activity tracking for mutations", () => {
+  it("releases old results without losing queued staging, observed results or activity", async () => {
+    vi.useFakeTimers();
+    const client = createQueryClient();
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    const started: number[] = [];
+    const observer = new MutationObserver(client, {
+      scope: { id: "staging-12" },
+      meta: { operation: "Stage file", repositoryId: 12 },
+      mutationFn: async (step: number) => {
+        started.push(step);
+        if (step === 1) await waiting;
+        return step;
+      },
+    });
+    const stop = observer.subscribe(() => {});
+    const first = observer.mutate(1);
+    const second = observer.mutate(2);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(started).toEqual([1]);
+    expect(client.isMutating()).toBe(2);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([1, 2]);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(client.getMutationCache().getAll().map((entry) => entry.state.data)).toEqual([2]);
+    expect(observer.getCurrentResult().data).toBe(2);
+    stop();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    expect(useActivity.getState().operations.map((entry) => entry.outcome)).toEqual(["succeeded", "succeeded"]);
+  });
+
   it("records repositoryId from mutation meta when variables omit an id", async () => {
     const client: QueryClient = createQueryClient();
     const mutation = client.getMutationCache().build(client, {

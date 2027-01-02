@@ -321,7 +321,9 @@ export function createQueryClient(): QueryClient {
         // Git works without a network, so nothing here waits for one.
         networkMode: "always",
       },
-      mutations: { retry: false, networkMode: "always" },
+      // Operations retain full status snapshots. Activity has its own history, and TanStack
+      // keeps pending mutations and results still observed by the UI regardless of gcTime.
+      mutations: { retry: false, networkMode: "always", gcTime: 10_000 },
     },
   });
   followStatus(client);

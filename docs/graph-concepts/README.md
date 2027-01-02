@@ -1,9 +1,10 @@
 # Pixel art for the history graph
 
-These mockups explore an optional theme. They use the same two synthetic
+These mockups led to the [pixel atlas](../DESIGN.md#the-pixel-atlas), which
+RustGit now draws by default. They use the same two synthetic
 histories, laid out by [RustGit](../../apps/desktop/src/features/history/graphLayout.ts).
-Each image shows dark and light surfaces side by side. The desktop app still
-uses the [existing commit rings](../DESIGN.md#the-lines).
+Each image shows dark and light surfaces side by side. The
+[plain rings](../DESIGN.md#the-lines) are still there as a setting.
 
 ## Orbital Atlas
 

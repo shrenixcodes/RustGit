@@ -62,7 +62,7 @@ let why: string;
 beforeEach(() => {
   localStorage.clear();
   window.innerWidth = 1440;
-  usePreferences.setState({ zoom: "thread", personality: "quiet" });
+  usePreferences.setState({ zoom: "thread", personality: "quiet", graph: "atlas" });
   useUi.setState({ search: "", commitDrafts: {}, reviewLayout: "unified", reviewIgnoreWhitespace: false });
   useWorkspace.setState({ activeRepositoryId: 1, activeRepositoryPath: "D:/x", focus: LOOSE_END, unfolded: null, selectedChange: null });
   files = [file("src/lib.rs", "modified", "modified"), file("notes.md", null, "untracked")];
@@ -423,6 +423,23 @@ describe("the history", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tree", { name: "History" })));
   });
 
+  it("puts the scenery behind the whole history, and leaves it out for plain lines and for what a search found", async () => {
+    renderWithClient(<ThreadView repositoryId={1} />);
+    const tree: HTMLElement = await screen.findByRole("tree", { name: "History" });
+    await within(tree).findByRole("treeitem", { name: /^Add feature/ });
+    const scenes = (): NodeListOf<Element> => tree.querySelectorAll("[data-atlas-scene]");
+    expect(scenes()).toHaveLength(1);
+    expect(tree.querySelectorAll("[data-mark='station']").length).toBeGreaterThan(0);
+    act(() => usePreferences.getState().setGraph("lines"));
+    expect(scenes()).toHaveLength(0);
+    expect(tree.querySelectorAll("circle").length).toBeGreaterThan(0);
+    act(() => {
+      usePreferences.getState().setGraph("atlas");
+      useUi.getState().setSearch("feature");
+    });
+    await waitFor(() => expect(scenes()).toHaveLength(0));
+  });
+
   it("keeps the lines beside an open commit, and begins its page where the text of the rows begins", async () => {
     useWorkspace.setState({ unfolded: commitNode(OID("cc33")) });
     renderWithClient(<ThreadView repositoryId={1} />);
@@ -431,7 +448,7 @@ describe("the history", () => {
     expect(tree.querySelectorAll("svg[data-graph-cell]")).toHaveLength(history.length);
     // The highlight of a row begins 12 px before its text.
     const row: HTMLElement = within(tree).getByRole("treeitem", { name: /^Add feature/ });
-    const text: number = Number.parseFloat((row.querySelector("[style*='left']") as HTMLElement).style.left) + 12;
+    const text: number = Number.parseFloat((row.querySelector("div[style*='left']") as HTMLElement).style.left) + 12;
     expect(page.style.getPropertyValue("--rg-page-left")).toBe(`${text}px`);
   });
 

@@ -17,6 +17,8 @@ interface NowRowProps {
   height: number;
   laneWidth: number;
   contentLeft: number;
+  /** The history is drawn as the pixel atlas. */
+  atlas: boolean;
   /** It follows the commit that is checked out, somewhere below. */
   linked: boolean;
   focused: boolean;
@@ -47,7 +49,7 @@ export function summaryHint({ merging, amending }: Pick<CommitComposer, "merging
 }
 
 /** The next commit: what it will be called, how much of it is ready, and the way to see it. */
-export function NowRow({ id, count, height, laneWidth, contentLeft, linked, focused, unfolded, covered, status, composer, summaryInput, onToggle, onFocusRow, onNext, onGoTo }: NowRowProps) {
+export function NowRow({ id, count, height, laneWidth, contentLeft, atlas, linked, focused, unfolded, covered, status, composer, summaryInput, onToggle, onFocusRow, onNext, onGoTo }: NowRowProps) {
   const counts: StatusCounts = countChanges(status.files);
   const total: number = status.files.length;
   const dirty: boolean = total > 0;
@@ -75,7 +77,7 @@ export function NowRow({ id, count, height, laneWidth, contentLeft, linked, focu
       }}
       className="group/row absolute right-0 left-0 cursor-default"
     >
-      <NextCommit width={contentLeft} height={height} laneWidth={laneWidth} linked={linked} open={unfolded} />
+      <NextCommit width={contentLeft} height={height} laneWidth={laneWidth} linked={linked} open={unfolded} atlas={atlas} />
       <div inert={covered} className={`absolute inset-y-1.5 right-2 flex items-center gap-4 rounded-lg px-3 ${rowTone(focused, covered)}`} style={{ left: contentLeft - 12 }}>
         <label className="min-w-0 flex-1">
           <span className="sr-only">Summary of the next commit</span>

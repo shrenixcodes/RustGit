@@ -2,6 +2,7 @@ import { MoreHorizontal } from "lucide-react";
 import { Button } from "../components/Button";
 import { Menu, type MenuItem } from "../components/Menu";
 import { branchItems, describeUpstream, type BranchPlace } from "../features/branches/branchItems";
+import type { BranchInk } from "../features/history/lines";
 import { RefNames, isCurrent } from "../features/history/RefNames";
 import { formatRelative } from "../features/history/time";
 import { useRemotes } from "../services/repositoryQueries";
@@ -15,31 +16,31 @@ interface BranchesHereProps {
   repositoryId: number;
   refs: readonly RefEntry[];
   head: HeadState | undefined;
-  /** Colour of the line they are on. */
-  color: number;
+  /** Colours of the line they are on. */
+  ink: BranchInk;
 }
 
 /** The branches and tags at a place on the map, and what one can do with each of them. */
-export function BranchesHere({ repositoryId, refs, head, color }: BranchesHereProps) {
+export function BranchesHere({ repositoryId, refs, head, ink }: BranchesHereProps) {
   const remotes = useRemotes(repositoryId);
   const place: BranchPlace = { repositoryId, head, remotes: remotes.data ?? [] };
   if (refs.length === 0) return null;
   return (
     <ul aria-label="Branches and tags here" className="mr-16 mb-5 ml-8 border-y border-divider py-1.5">
       {refs.map((entry) => (
-        <Branch key={entry.fullName} entry={entry} head={head} color={color} items={branchItems(entry, place)} />
+        <Branch key={entry.fullName} entry={entry} head={head} ink={ink} items={branchItems(entry, place)} />
       ))}
     </ul>
   );
 }
 
-function Branch({ entry, head, color, items }: { entry: RefEntry; head: HeadState | undefined; color: number; items: readonly MenuItem[] }) {
+function Branch({ entry, head, ink, items }: { entry: RefEntry; head: HeadState | undefined; ink: BranchInk; items: readonly MenuItem[] }) {
   const current: boolean = isCurrent(entry, head);
   const words: readonly MenuItem[] = items.filter((item) => VISIBLE.has(item.id));
   const rest: readonly MenuItem[] = items.filter((item) => !VISIBLE.has(item.id));
   return (
     <li className="flex min-h-9 flex-wrap items-center gap-x-4 text-fg-muted">
-      <RefNames refs={[entry]} head={head} detachedHead={false} color={color} max={1} wraps />
+      <RefNames refs={[entry]} head={head} detachedHead={false} ink={ink} max={1} wraps />
       <span>{current ? "current branch" : KIND[entry.kind]}</span>
       {entry.kind === "local" && <span>{describeUpstream(entry)}</span>}
       {entry.kind !== "tag" && <span>last commit {formatRelative(entry.lastCommitTime)}</span>}

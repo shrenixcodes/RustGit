@@ -694,6 +694,42 @@
   }
 
   /*
+   * The pixel atlas. The pictures are drawn by the style sheet, so that only
+   * those of this theme are read, and each of them once for all rows.
+   */
+  .rg-atlas {
+    --rg-next: var(--rg-text-muted);
+    --rg-atlas-world: url("../features/history/art/world-dark.png");
+    --rg-atlas-orb: url("../features/history/art/orb-dark.png");
+    --rg-atlas-marks: url("../features/history/art/marks-dark.png");
+  }
+  :root[data-theme="light"] .rg-atlas {
+    --rg-atlas-world: url("../features/history/art/world-light.png");
+    --rg-atlas-orb: url("../features/history/art/orb-light.png");
+    --rg-atlas-marks: url("../features/history/art/marks-light.png");
+  }
+  .rg-atlas-scene {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    pointer-events: none;
+    image-rendering: pixelated;
+    /* The edge beside the text, the moon or the sun, and the world: one tile, 1920 px high. */
+    background:
+      linear-gradient(to left, var(--rg-surface), transparent 18px),
+      var(--rg-atlas-orb) right 0 top 0 / 54px 54px no-repeat,
+      var(--rg-atlas-world) 0 0 / 248px 1920px repeat-y;
+  }
+  .rg-atlas-mark {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    pointer-events: none;
+    image-rendering: pixelated;
+    background-image: var(--rg-atlas-marks);
+  }
+
+  /*
    * An index of files has its scroll bar between itself and the code: it is
    * there for the pointer only. The colour goes through a property of the index,
    * because a browser does not paint a bar again when only its own style changes.
@@ -913,6 +949,20 @@
     --rg-lane-3: CanvasText !important;
     --rg-lane-4: CanvasText !important;
     --rg-lane-5: CanvasText !important;
+    --rg-orbit-0: CanvasText !important;
+    --rg-orbit-1: CanvasText !important;
+    --rg-orbit-2: CanvasText !important;
+    --rg-orbit-3: CanvasText !important;
+    --rg-orbit-4: CanvasText !important;
+    --rg-orbit-5: CanvasText !important;
+    --rg-orbit-6: CanvasText !important;
+    --rg-orbit-7: CanvasText !important;
+    --rg-orbit-8: CanvasText !important;
+    --rg-orbit-9: CanvasText !important;
+    --rg-orbit-10: CanvasText !important;
+    --rg-orbit-11: CanvasText !important;
+    --rg-orbit-ink: Canvas !important;
+    --rg-orbit-edge: Canvas !important;
     --rg-next: CanvasText !important;
     --rg-surface: Canvas !important;
     --rg-accent: Highlight !important;
@@ -930,6 +980,9 @@
     --rg-screen-person-4: CanvasText !important;
     --rg-screen-person-5: CanvasText !important;
     --rg-screen-now: Highlight !important;
+  }
+  .rg-atlas-scene {
+    display: none;
   }
   /* The filled button: the system would draw its own background behind the text, in the colour of the text. */
   .rg-key-accent,

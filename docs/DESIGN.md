@@ -42,6 +42,30 @@ everywhere:
 
 If a new sign needs an explanation beside it, use a word instead.
 
+### The pixel atlas
+
+That is the plain drawing, *Lines* in the settings. The one that RustGit starts
+with is the *Pixel atlas* (`features/history/AtlasCell.tsx`): the same lines,
+with cut corners, in front of a landscape. Each lane is a stop on the way from
+the sea to the stars, with its own colour and picture. Lane 0, the current
+branch, is always the fish.
+
+| Sign | Meaning |
+| --- | --- |
+| Floating island or station | A branch or a tag |
+| Small picture in one colour | A commit |
+| Fork in the margin | A merge |
+| Square | The first commit |
+| Orange pointer in the margin | The commit that is checked out |
+| Empty block, and dashes that lead to it | The next commit |
+| Corners around a commit, and a line to the page | This commit is open |
+
+The landscape is one tile of 1920 px that ends where it begins. It scrolls with
+the history, so a long one passes the night sky, the mountains, the lake and the
+deep sea again and again, and a short one still fills the window. Every line has
+an edge in `--rg-orbit-edge`, and the colours are tested against that edge and
+not against the landscape. Searches and contrast themes show no landscape.
+
 ## One window
 
 There are no pages to get lost in. The device stays where it is; everything
@@ -179,10 +203,13 @@ are why it does:
    commit are read when they come close to the window, and each starts with
    250 lines.
 4. Repeated squares are one SVG path per colour, never one element each.
-5. No component library, no animation library, no icon font. A new dependency
+5. The landscape of the atlas is a background of one element, and a commit takes
+   its picture from one sheet for the whole history. Nothing listens to
+   scrolling, and nothing is drawn again while the history stands still.
+6. No component library, no animation library, no icon font. A new dependency
    needs a reason that outweighs its size.
-6. A query that nobody looks at is forgotten after 60 to 90 seconds.
-7. The meter shows what the history has read. For the weeks that are shown at
+7. A query that nobody looks at is forgotten after 60 to 90 seconds.
+8. The meter shows what the history has read. For the weeks that are shown at
    first it reads up to 1,200 commits, and further only when somebody turns it
    back. It asks GitHub for the account of an author only when the pointer
    rests on one of their days.

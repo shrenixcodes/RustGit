@@ -148,6 +148,22 @@
   --rg-ref-ink-3: #071a38;
   --rg-ref-ink-4: #330b04;
   --rg-ref-ink-5: #240b38;
+
+  /* The pixel atlas: a colour for every stop, the letters on it, and the edge that keeps lines apart from the scenery. */
+  --rg-orbit-0: #45c6f6;
+  --rg-orbit-1: #f5b755;
+  --rg-orbit-2: #9ed659;
+  --rg-orbit-3: #48cf8c;
+  --rg-orbit-4: #3ac6a4;
+  --rg-orbit-5: #efa487;
+  --rg-orbit-6: #7cd9e8;
+  --rg-orbit-7: #93b9ff;
+  --rg-orbit-8: #b4a2ff;
+  --rg-orbit-9: #ef90b5;
+  --rg-orbit-10: #d899ff;
+  --rg-orbit-11: #f5d563;
+  --rg-orbit-ink: #10182c;
+  --rg-orbit-edge: #111932;
 }
 
 /* Deep workspace: the same device with the light down, for long sessions in the history. */
@@ -302,6 +318,22 @@
   --rg-ref-ink-3: #ffffff;
   --rg-ref-ink-4: #ffffff;
   --rg-ref-ink-5: #ffffff;
+
+  /* The pixel atlas: a colour for every stop, the letters on it, and the edge that keeps lines apart from the scenery. */
+  --rg-orbit-0: #0076a4;
+  --rg-orbit-1: #aa6000;
+  --rg-orbit-2: #477e12;
+  --rg-orbit-3: #0b8051;
+  --rg-orbit-4: #007a68;
+  --rg-orbit-5: #a04c32;
+  --rg-orbit-6: #007583;
+  --rg-orbit-7: #385eb2;
+  --rg-orbit-8: #674db9;
+  --rg-orbit-9: #b03066;
+  --rg-orbit-10: #8a36ac;
+  --rg-orbit-11: #896400;
+  --rg-orbit-ink: #ffffff;
+  --rg-orbit-edge: #f3f4f0;
 }
 
 /* Sizes. Quiet is the default. */

@@ -1,6 +1,7 @@
 import { memo, type CSSProperties } from "react";
 import { Tag } from "lucide-react";
 import type { HeadState, RefEntry } from "../../services/types";
+import type { BranchInk } from "./lines";
 
 /** Groups references by the commit they point at, current branch first. */
 export function refsByCommit(refs: readonly RefEntry[], head: HeadState | undefined): Map<string, RefEntry[]> {
@@ -32,8 +33,8 @@ interface RefNamesProps {
   head: HeadState | undefined;
   /** True when HEAD is detached at this commit. */
   detachedHead: boolean;
-  /** Colour of the commit's lane. */
-  color: number;
+  /** Colours of the commit's line. */
+  ink: BranchInk;
   max?: number;
   /** The names may go on in the next line, as in an opened commit: none is shortened or left out then. */
   wraps?: boolean;
@@ -44,7 +45,7 @@ interface RefNamesProps {
  * The first one is filled, the others have a frame. A remote branch carries
  * the name of its remote, a tag has a tag beside it.
  */
-export const RefNames = memo(function RefNames({ refs, head, detachedHead, color, max = 2, wraps = false }: RefNamesProps) {
+export const RefNames = memo(function RefNames({ refs, head, detachedHead, ink, max = 2, wraps = false }: RefNamesProps) {
   const shown: RefEntry[] = refs.slice(0, max);
   const hidden: RefEntry[] = refs.slice(max);
   return (
@@ -56,7 +57,7 @@ export const RefNames = memo(function RefNames({ refs, head, detachedHead, color
         </span>
       )}
       {shown.map((ref: RefEntry, index: number) => (
-        <RefName key={ref.fullName} entry={ref} current={isCurrent(ref, head)} color={color} first={index === 0} wraps={wraps} />
+        <RefName key={ref.fullName} entry={ref} current={isCurrent(ref, head)} ink={ink} first={index === 0} wraps={wraps} />
       ))}
       {hidden.length > 0 && (
         <span title={hidden.map((ref) => describeRef(ref, false)).join("\n")} className="shrink-0 text-fg-muted">
@@ -74,7 +75,7 @@ const TAIL = 8;
 const WHOLE = 9;
 const FIRST_WHOLE = 16;
 
-function RefName({ entry, current, color, first, wraps }: { entry: RefEntry; current: boolean; color: number; first: boolean; wraps: boolean }) {
+function RefName({ entry, current, ink, first, wraps }: { entry: RefEntry; current: boolean; ink: BranchInk; first: boolean; wraps: boolean }) {
   const label: string = describeRef(entry, current);
   const name: string = entry.shortName;
   const cut: number = name.length > 24 ? name.length - TAIL : name.length;
@@ -86,7 +87,7 @@ function RefName({ entry, current, color, first, wraps }: { entry: RefEntry; cur
       style={{
         // Letters are a good half as wide as they are high; beside them are the frame and a sign.
         ...(wraps || whole ? {} : { minWidth: `calc(${START + name.length - cut} * 0.56em + ${entry.kind === "tag" ? 30 : 14}px)` }),
-        ...(first ? { background: `var(--rg-ref-${color})`, color: `var(--rg-ref-ink-${color})` } : { "--tw-inset-ring-color": `var(--rg-lane-${color})` }),
+        ...(first ? { background: ink.fill, color: ink.text } : { "--tw-inset-ring-color": ink.line }),
       } as CSSProperties}
       className={`flex items-center gap-1 rounded-sm px-1.75 text-xs leading-[19px] font-semibold ${room} ${first ? "" : "text-fg inset-ring-[1.5px]"}`}
     >

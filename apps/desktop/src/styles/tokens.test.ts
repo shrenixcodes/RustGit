@@ -37,6 +37,8 @@ const ON_TINT: Record<(typeof TINTS)[number], (text: string) => boolean> = {
 };
 const TEXT = ["text", "text-secondary", "text-muted", "action", "success", "warning", "danger", "info"] as const;
 const REFS = [0, 1, 2, 3, 4, 5] as const;
+/** Stops of the pixel atlas. */
+const STOPS = Array.from({ length: 12 }, (_, stop) => `orbit-${stop}`);
 const LINES = ["border-control", "scroll", "focus", "tick"] as const;
 /** Drawn on sheets only, never around them. */
 const LANES = ["lane-0", "lane-1", "lane-2", "lane-3", "lane-4", "lane-5", "next"] as const;
@@ -45,6 +47,7 @@ const CODE = ["text", "code-keyword", "code-string", "code-comment", "code-funct
 const BEHIND_CODE = ["canvas", "diff-add-bg", "diff-del-bg", "ours-bg", "theirs-bg", "diff-add-word", "diff-del-word", "ours-word", "theirs-word"] as const;
 const ON_FILL: ReadonlyArray<readonly [text: string, fill: string]> = [
   ["accent-contrast", "accent"],
+  ...STOPS.map((stop) => ["orbit-ink", stop] as const),
   ["accent-contrast", "accent-strong"],
   ["danger-contrast", "danger"],
   ["diff-add-ink", "diff-add-bg"],
@@ -128,6 +131,11 @@ describe.each(Object.entries(THEMES))("contrast in the %s theme", (_name, tokens
     const pairs = SURFACES.flatMap((surface) =>
       [...LINES, ...(surface === "bg" ? [] : LANES)].map((line) => [`${line} on ${surface}`, colour(line), colour(surface)] as const),
     );
+    expect(failures(pairs, 3)).toEqual([]);
+  });
+
+  it("shows the lines of the pixel atlas on their edge, whatever scenery is behind them", () => {
+    const pairs = ["orbit-edge", "surface", "canvas"].flatMap((behind) => STOPS.map((stop) => [`${stop} on ${behind}`, colour(stop), colour(behind)] as const));
     expect(failures(pairs, 3)).toEqual([]);
   });
 });

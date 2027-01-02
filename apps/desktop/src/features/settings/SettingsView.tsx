@@ -12,7 +12,7 @@ import { useGitInfo, useSetTheme, useSettings, useUpdateCheck } from "../../serv
 import { useInstallUpdate } from "../../services/updateInstall";
 import { appVersion } from "../../services/window";
 import type { ThemePreference, UpdateCheckResult } from "../../services/types";
-import { SCALES, usePreferences, type MotionPreference, type Personality, type PullPreference } from "../../stores/preferences";
+import { SCALES, usePreferences, type GraphStyle, type MotionPreference, type Personality, type PullPreference } from "../../stores/preferences";
 import { GithubAccount } from "./GithubAccount";
 
 const THEMES: readonly SegmentOption<ThemePreference>[] = [
@@ -24,6 +24,10 @@ const SIZES: readonly SegmentOption<string>[] = SCALES.map((scale) => ({ value: 
 const WORKSPACES: readonly SegmentOption<Personality>[] = [
   { value: "quiet", label: "Quiet" },
   { value: "deep", label: "Deep" },
+];
+const GRAPHS: readonly SegmentOption<GraphStyle>[] = [
+  { value: "atlas", label: "Pixel atlas" },
+  { value: "lines", label: "Lines" },
 ];
 const SYSTEM: string = /Win/i.test(navigator.userAgent) ? "Windows" : /Mac/i.test(navigator.userAgent) ? "macOS" : "the system";
 const MOTIONS: readonly SegmentOption<MotionPreference>[] = [
@@ -44,7 +48,7 @@ export function SettingsView() {
   const settings = useSettings();
   const setTheme = useSetTheme();
   const git = useGitInfo();
-  const { personality, setPersonality, motion, setMotion, scale, setScale, autoFetch, setAutoFetch, pullMode, setPullMode } = usePreferences();
+  const { personality, setPersonality, graph, setGraph, motion, setMotion, scale, setScale, autoFetch, setAutoFetch, pullMode, setPullMode } = usePreferences();
 
   return (
     <Page title="Settings">
@@ -59,6 +63,9 @@ export function SettingsView() {
         </Setting>
         <Setting label="Workspace" note={<>Quiet has more room, for everyday work. Deep is denser and darker, for reading a lot of history. <Keys of="Mod+Shift+D" /> switches.</>}>
           <SegmentedControl label="Workspace" options={WORKSPACES} value={personality} onChange={setPersonality} />
+        </Setting>
+        <Setting label="History" note="Pixel atlas puts a landscape behind the branches, from the sea to the stars. Lines shows only the branches.">
+          <SegmentedControl label="History" options={GRAPHS} value={graph} onChange={setGraph} />
         </Setting>
         <Setting label="Motion" note="Reduced shows every change at once, without movement.">
           <SegmentedControl label="Motion" options={MOTIONS} value={motion} onChange={setMotion} />

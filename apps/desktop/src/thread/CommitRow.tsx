@@ -1,8 +1,10 @@
 import { memo } from "react";
 import type { HeadState, LogCommit, RefEntry } from "../services/types";
 import type { NodeId } from "../stores/workspace";
-import { GraphCell } from "../features/history/GraphCell";
+import { AtlasCell } from "../features/history/AtlasCell";
+import { GraphCell, type GraphCellProps } from "../features/history/GraphCell";
 import type { GraphRow } from "../features/history/graphLayout";
+import { branchInk } from "../features/history/lines";
 import { RefNames } from "../features/history/RefNames";
 import { formatAbsolute, formatRelative, isoTime } from "../features/history/time";
 
@@ -32,6 +34,8 @@ interface CommitRowProps {
   hidden: number;
   laneWidth: number;
   contentLeft: number;
+  /** The history is drawn as the pixel atlas. */
+  atlas: boolean;
   head: boolean;
   headState: HeadState | undefined;
   refs: RefEntry[] | undefined;
@@ -53,7 +57,7 @@ interface CommitRowProps {
 const START = 8;
 
 /** One commit of the thread. */
-export const CommitRow = memo(function CommitRow({ id, node, top, graphTop, height, position, count, commit, graph, above, below, hidden, laneWidth, contentLeft, head, headState, refs, map, next, narrow, covered, focused, marked, unfolded, onToggle }: CommitRowProps) {
+export const CommitRow = memo(function CommitRow({ id, node, top, graphTop, height, position, count, commit, graph, above, below, hidden, laneWidth, contentLeft, atlas, head, headState, refs, map, next, narrow, covered, focused, marked, unfolded, onToggle }: CommitRowProps) {
   const showMarked: boolean = marked && !covered && !focused;
   const detachedHere: boolean = headState?.kind === "detached" && headState.oid === commit.oid;
   const hasRefs: boolean = detachedHere || (refs !== undefined && refs.length > 0);
@@ -69,6 +73,7 @@ export const CommitRow = memo(function CommitRow({ id, node, top, graphTop, heig
   ]
     .filter((part) => part !== "")
     .join(", ");
+  const cell: GraphCellProps | null = graph === undefined ? null : { row: graph, above, below, width: contentLeft, height, laneWidth, head, open: unfolded, next, top: graphTop ?? top };
   return (
     <div
       id={id}
@@ -85,7 +90,7 @@ export const CommitRow = memo(function CommitRow({ id, node, top, graphTop, heig
       style={{ top, height, contain: "layout style" }}
       className="group/row absolute right-0 left-0 cursor-default"
     >
-      {graph !== undefined && <GraphCell row={graph} above={above} below={below} width={contentLeft} height={height} laneWidth={laneWidth} head={head} open={unfolded} next={next} top={graphTop ?? top} />}
+      {cell !== null && (atlas ? <AtlasCell {...cell} tip={hasRefs || head} /> : <GraphCell {...cell} />)}
       <div className={`absolute inset-y-0 right-2 flex items-center gap-3 rounded-lg px-3 ${rowTone(focused, covered)} ${marked && !covered && focused ? "" : marked && !covered ? "group-hover/row:bg-selection" : ""}`} style={{ left: contentLeft - 12 }}>
         {/* Separate opacity layer fades the day highlight without affecting text contrast or layout. */}
         <span
@@ -98,7 +103,7 @@ export const CommitRow = memo(function CommitRow({ id, node, top, graphTop, heig
         </span>
         {hasRefs && (
           <span className="relative flex min-w-0">
-            <RefNames refs={refs ?? []} head={headState} detachedHead={detachedHere} color={graph?.color ?? 0} max={narrow ? 1 : map ? 3 : 2} />
+            <RefNames refs={refs ?? []} head={headState} detachedHead={detachedHere} ink={branchInk(graph, atlas)} max={narrow ? 1 : map ? 3 : 2} />
           </span>
         )}
         {map && hidden > 0 && (

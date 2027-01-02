@@ -13,6 +13,8 @@ export type Personality = "quiet" | "deep";
 export type MotionPreference = "system" | "reduce" | "full";
 /** How far the thread is seen from: every commit, or only branch heads, forks and merges. */
 export type Zoom = "thread" | "map";
+/** How the history is drawn: as a journey in pixels from the sea to the stars, or as plain lines. */
+export type GraphStyle = "atlas" | "lines";
 /** How Pull integrates the upstream (the backend's PullMode). */
 export type PullPreference = "ff_only" | "merge" | "rebase";
 /** How somebody usually names the repository to clone. */
@@ -52,6 +54,7 @@ interface PreferencesState {
   personality: Personality;
   motion: MotionPreference;
   zoom: Zoom;
+  graph: GraphStyle;
   pullMode: PullPreference;
   activityOpen: boolean;
   /** One of SCALES. */
@@ -72,6 +75,7 @@ interface PreferencesState {
   togglePersonality: () => void;
   setMotion: (motion: MotionPreference) => void;
   setZoom: (zoom: Zoom) => void;
+  setGraph: (graph: GraphStyle) => void;
   setPullMode: (mode: PullPreference) => void;
   setActivityOpen: (open: boolean) => void;
   setSize: (panel: PanelId, size: number) => void;
@@ -90,6 +94,7 @@ export const usePreferences = create<PreferencesState>()(
       // Follow the OS reduce-motion setting until the user picks otherwise.
       motion: "system",
       zoom: "thread",
+      graph: "atlas",
       pullMode: "ff_only",
       activityOpen: false,
       scale: 1,
@@ -108,6 +113,7 @@ export const usePreferences = create<PreferencesState>()(
       togglePersonality: () => set((state) => ({ personality: state.personality === "quiet" ? "deep" : "quiet" })),
       setMotion: (motion: MotionPreference) => set({ motion }),
       setZoom: (zoom: Zoom) => set({ zoom }),
+      setGraph: (graph: GraphStyle) => set({ graph }),
       setPullMode: (pullMode: PullPreference) => set({ pullMode }),
       setActivityOpen: (activityOpen: boolean) => set({ activityOpen }),
       setSize: (panel: PanelId, size: number) =>
@@ -132,6 +138,7 @@ export const usePreferences = create<PreferencesState>()(
         personality: state.personality,
         motion: state.motion,
         zoom: state.zoom,
+        graph: state.graph,
         pullMode: state.pullMode,
         activityOpen: state.activityOpen,
         scale: state.scale,
@@ -151,6 +158,7 @@ export const usePreferences = create<PreferencesState>()(
           personality: stored.personality === "deep" ? "deep" : "quiet",
           motion: stored.motion === "reduce" ? "reduce" : stored.motion === "full" ? "full" : "system",
           zoom: stored.zoom === "map" ? "map" : "thread",
+          graph: stored.graph === "lines" ? "lines" : "atlas",
           pullMode: stored.pullMode === "merge" || stored.pullMode === "rebase" ? stored.pullMode : "ff_only",
           activityOpen: stored.activityOpen === true,
           scale: SCALES.find((scale) => scale === stored.scale) ?? 1,

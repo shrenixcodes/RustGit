@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { GraphRow } from "./graphLayout";
 import { laneCenterX, laneColor, lineSizes, linesOf, type LineSizes, type RowLines } from "./lines";
 
-interface GraphCellProps {
+export interface GraphCellProps {
   row: GraphRow;
   /** The rows above and below, for the lines that go over to another lane between them. */
   above: GraphRow | undefined;
@@ -68,7 +68,7 @@ export function Ring({ x, y, row, head, open, sizes }: { x: number; y: number; r
 /** Length of a dash and of the gap after it. */
 const DASH = 4;
 
-function NextLine({ x, from, to, top }: { x: number; from: number; to: number; top: number }) {
+export function NextLine({ x, from, to, top }: { x: number; from: number; to: number; top: number }) {
   return <path data-next d={`M${x} ${from}V${to}`} stroke="var(--rg-next)" strokeWidth={DASH} strokeDasharray={`${DASH} ${DASH}`} strokeDashoffset={(top + from) % (2 * DASH)} />;
 }
 
@@ -80,10 +80,12 @@ interface NextCommitProps {
   /** It follows a commit. The first one of a repository follows nothing. */
   linked: boolean;
   open: boolean;
+  /** In the pixel atlas it is an empty block. */
+  atlas?: boolean;
 }
 
 /** The place of the next commit: an empty ring, and dashes on the way to it. */
-export const NextCommit = memo(function NextCommit({ width, height, laneWidth, linked, open }: NextCommitProps) {
+export const NextCommit = memo(function NextCommit({ width, height, laneWidth, linked, open, atlas = false }: NextCommitProps) {
   const x: number = laneCenterX(0, laneWidth);
   const y: number = height / 2;
   const radius: number = open ? 9 : laneWidth <= 12 ? 5 : 6.5;
@@ -91,7 +93,11 @@ export const NextCommit = memo(function NextCommit({ width, height, laneWidth, l
     <svg data-next-commit aria-hidden width={width} height={height} fill="none" className="pointer-events-none absolute top-0 left-0 overflow-visible">
       {linked && <NextLine x={x} from={Math.ceil(y + radius)} to={height} top={0} />}
       {open && <path data-open d={`M${x + radius} ${y}H${width}`} stroke="var(--rg-next)" strokeWidth={DASH} strokeDasharray={`${DASH} ${DASH}`} />}
-      <circle cx={x} cy={y} r={radius} stroke="var(--rg-next)" strokeWidth={3} fill={open ? "var(--rg-accent)" : "var(--rg-surface)"} />
+      {atlas ? (
+        <rect x={x - radius} y={y - radius} width={2 * radius} height={2 * radius} stroke="var(--rg-next)" strokeWidth={3} fill={open ? "var(--rg-accent)" : "var(--rg-surface)"} />
+      ) : (
+        <circle cx={x} cy={y} r={radius} stroke="var(--rg-next)" strokeWidth={3} fill={open ? "var(--rg-accent)" : "var(--rg-surface)"} />
+      )}
     </svg>
   );
 });

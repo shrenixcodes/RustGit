@@ -7,8 +7,9 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { ContextMenu, type ContextMenuAt } from "../components/Menu";
 import { scrollerIn, turnPage } from "../components/scroller";
+import { AtlasScene } from "../features/history/AtlasCell";
 import type { GraphRow } from "../features/history/graphLayout";
-import { MAX_DRAWN_LANES, contentLeftFor, laneWidthFor } from "../features/history/lines";
+import { MAX_DRAWN_LANES, branchInk, contentLeftFor, laneWidthFor } from "../features/history/lines";
 import { isCurrent } from "../features/history/RefNames";
 import type { IpcError } from "../services/ipc";
 import { useLogPages, usePrefetchCommit, useRefs, useRepositoryStatus, type LogFilters } from "../services/queries";
@@ -104,6 +105,7 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
   const refs = useRefs(repositoryId);
   const zoom = usePreferences((state) => state.zoom);
   const personality = usePreferences((state) => state.personality);
+  const atlas: boolean = usePreferences((state) => state.graph) === "atlas";
   const rowHeight: number = rowHeightFor(personality);
   const search: string = useUi((state) => state.search);
   const setSearch = useUi((state) => state.setSearch);
@@ -435,81 +437,87 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
             aria-activedescendant={domIds}
             onKeyDown={onKeyDown}
             onContextMenu={onContextMenu}
-            className={`group/tree relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [scrollbar-gutter:stable] ${open !== undefined && !searching ? "rg-rail" : ""}`}
+            className={`group/tree relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto outline-none [scrollbar-gutter:stable] ${open !== undefined && !searching ? "rg-rail" : ""} ${atlas ? "rg-atlas" : ""}`}
           >
-            <div className="relative" style={{ height: totalHeight }}>
-              {firstMounted && (
-                <NowRow
-                  id={domId(LOOSE_END)}
-                  count={rows.length}
-                  height={firstHeight}
-                  laneWidth={laneWidth}
-                  contentLeft={contentLeft}
-                  linked={linked}
-                  focused={focus === LOOSE_END}
-                  unfolded={unfolded === LOOSE_END}
-                  covered={open !== undefined}
-                  status={status}
-                  composer={composer}
-                  summaryInput={summaryInput}
-                  onToggle={() => onRowClick(LOOSE_END)}
-                  onFocusRow={() => setFocus(LOOSE_END)}
-                  onNext={() => {
-                    onRowClick(LOOSE_END);
-                    setWriteNext("description");
-                  }}
-                  onGoTo={goTo}
-                />
-              )}
-              {/* Below the first row, and never over it: what lands comes out from under it. */}
-              <div className="absolute right-0 bottom-0 left-0 overflow-clip" style={{ top: firstHeight }}>
-                <div ref={commits} className="absolute top-0 right-0 left-0">
-                  {rows.slice(start, end).map((row, offset) => {
-                    const index: number = start + offset;
-                    if (row.kind === "now") return null;
-                    const docTop: number = rowTop(index, rowHeight, lead);
-                    return (
-                      <CommitRow
-                        key={row.id}
-                        id={domId(row.id)}
-                        node={row.id}
-                        top={docTop - firstHeight}
-                        graphTop={docTop}
-                        height={rowHeight}
-                        position={index + 1}
-                        count={rows.length}
-                        commit={row.commit}
-                        graph={row.graph}
-                        above={graphAt(index - 1)}
-                        below={graphAt(index + 1)}
-                        hidden={row.hidden}
-                        laneWidth={laneWidth}
-                        contentLeft={contentLeft}
-                        head={index === headIndex}
-                        headState={head}
-                        refs={model.refs.get(row.commit.oid)}
-                        map={map}
-                        next={!linked || index > headIndex ? undefined : index === headIndex ? "top" : "full"}
-                        narrow={searching && open !== undefined}
-                        covered={open !== undefined && !searching}
-                        focused={focus === row.id}
-                        marked={marked !== null && isWithinDay(row.commit.authorTime, marked)}
-                        unfolded={unfolded === row.id}
-                        onToggle={onRowClick}
-                      />
-                    );
-                  })}
+            {/* As high as the history, and never lower than the window: the scenery fills all of it. */}
+            <div className="relative min-h-full">
+              {atlas && !searching && <AtlasScene width={contentLeft - 14} />}
+              <div className="relative" style={{ height: totalHeight }}>
+                {firstMounted && (
+                  <NowRow
+                    id={domId(LOOSE_END)}
+                    count={rows.length}
+                    height={firstHeight}
+                    laneWidth={laneWidth}
+                    contentLeft={contentLeft}
+                    atlas={atlas}
+                    linked={linked}
+                    focused={focus === LOOSE_END}
+                    unfolded={unfolded === LOOSE_END}
+                    covered={open !== undefined}
+                    status={status}
+                    composer={composer}
+                    summaryInput={summaryInput}
+                    onToggle={() => onRowClick(LOOSE_END)}
+                    onFocusRow={() => setFocus(LOOSE_END)}
+                    onNext={() => {
+                      onRowClick(LOOSE_END);
+                      setWriteNext("description");
+                    }}
+                    onGoTo={goTo}
+                  />
+                )}
+                {/* Below the first row, and never over it: what lands comes out from under it. */}
+                <div className="absolute right-0 bottom-0 left-0 overflow-clip" style={{ top: firstHeight }}>
+                  <div ref={commits} className="absolute top-0 right-0 left-0">
+                    {rows.slice(start, end).map((row, offset) => {
+                      const index: number = start + offset;
+                      if (row.kind === "now") return null;
+                      const docTop: number = rowTop(index, rowHeight, lead);
+                      return (
+                        <CommitRow
+                          key={row.id}
+                          id={domId(row.id)}
+                          node={row.id}
+                          top={docTop - firstHeight}
+                          graphTop={docTop}
+                          height={rowHeight}
+                          position={index + 1}
+                          count={rows.length}
+                          commit={row.commit}
+                          graph={row.graph}
+                          above={graphAt(index - 1)}
+                          below={graphAt(index + 1)}
+                          hidden={row.hidden}
+                          laneWidth={laneWidth}
+                          contentLeft={contentLeft}
+                          atlas={atlas}
+                          head={index === headIndex}
+                          headState={head}
+                          refs={model.refs.get(row.commit.oid)}
+                          map={map}
+                          next={!linked || index > headIndex ? undefined : index === headIndex ? "top" : "full"}
+                          narrow={searching && open !== undefined}
+                          covered={open !== undefined && !searching}
+                          focused={focus === row.id}
+                          marked={marked !== null && isWithinDay(row.commit.authorTime, marked)}
+                          unfolded={unfolded === row.id}
+                          onToggle={onRowClick}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div inert={open !== undefined && !searching} className="pr-5 pb-6" style={{ paddingLeft: contentLeft }}>
-              <ThreadEnd
-                state={log.isPending ? "reading" : log.isError && loaded === 0 ? "failed" : isFetchNextPageError ? "stuck" : loaded === 0 ? (searching ? "no match" : "empty") : log.hasNextPage ? "more" : "all"}
-                error={log.error}
-                shallow={!searching && log.data?.pages.at(-1)?.shallow === true}
-                onRetry={() => void (isFetchNextPageError ? fetchNextPage() : log.refetch())}
-                onClear={() => setSearch("")}
-              />
+              <div inert={open !== undefined && !searching} className="pr-5 pb-6" style={{ paddingLeft: contentLeft }}>
+                <ThreadEnd
+                  state={log.isPending ? "reading" : log.isError && loaded === 0 ? "failed" : isFetchNextPageError ? "stuck" : loaded === 0 ? (searching ? "no match" : "empty") : log.hasNextPage ? "more" : "all"}
+                  error={log.error}
+                  shallow={!searching && log.data?.pages.at(-1)?.shallow === true}
+                  onRetry={() => void (isFetchNextPageError ? fetchNextPage() : log.refetch())}
+                  onClear={() => setSearch("")}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -527,11 +535,11 @@ function Thread({ repositoryId, status }: { repositoryId: number; status: Status
                 refs={map ? NO_REFS : (model.refs.get(open.commit.oid) ?? NO_REFS)}
                 head={head}
                 headOid={headOid}
-                color={open.graph?.color ?? 0}
+                ink={branchInk(open.graph, atlas)}
                 passing={passing}
                 onGoTo={goTo}
               >
-                {map && <BranchesHere repositoryId={repositoryId} refs={model.refs.get(open.commit.oid) ?? NO_REFS} head={head} color={open.graph?.color ?? 0} />}
+                {map && <BranchesHere repositoryId={repositoryId} refs={model.refs.get(open.commit.oid) ?? NO_REFS} head={head} ink={branchInk(open.graph, atlas)} />}
               </CommitPage>
             )}
           </OpenPage>

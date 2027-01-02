@@ -32,13 +32,21 @@ describe("preferences", () => {
   it("re-validates corrupted stored values on rehydration", async () => {
     localStorage.setItem(
       "rustgit.preferences",
-      JSON.stringify({ state: { sizes: { activity: "tall" }, personality: "loud", zoom: "galaxy" }, version: 3 }),
+      JSON.stringify({ state: { sizes: { activity: "tall" }, personality: "loud", zoom: "galaxy", graph: "cubes" }, version: 3 }),
     );
     await usePreferences.persist.rehydrate();
     const state = usePreferences.getState();
     expect(state.sizes.activity).toBe(PANEL_LIMITS.activity.initial);
     expect(state.personality).toBe("quiet");
     expect(state.zoom).toBe("thread");
+    expect(state.graph).toBe("atlas");
+  });
+
+  it("keeps the plain lines for those who chose them", async () => {
+    usePreferences.getState().setGraph("lines");
+    await usePreferences.persist.rehydrate();
+    expect(usePreferences.getState().graph).toBe("lines");
+    usePreferences.getState().setGraph("atlas");
   });
 
   it("maps personality to row height and mirrors it onto the root element", () => {

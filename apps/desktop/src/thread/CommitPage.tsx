@@ -3,6 +3,7 @@ import { Button } from "../components/Button";
 import { CopyButton } from "../components/CopyButton";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { PAGE_SCROLLER } from "../components/scroller";
+import type { BranchInk } from "../features/history/lines";
 import { RefNames } from "../features/history/RefNames";
 import { formatAbsolute, formatRelative, isoTime } from "../features/history/time";
 import { useCommitDetails, useCommitFileDiff } from "../services/queries";
@@ -26,7 +27,7 @@ interface CommitPageProps {
   /** The commit that is checked out. */
   headOid: string | null;
   /** Colour of the commit's line. */
-  color: number;
+  ink: BranchInk;
   /** Somebody goes from commit to commit with the arrow keys. */
   passing: boolean;
   onGoTo: (oid: string) => void;
@@ -35,7 +36,7 @@ interface CommitPageProps {
 }
 
 /** A commit: what it did as a headline, who and why beside it, and all of its changes to read. */
-export function CommitPage({ repositoryId, commit, refs, head, headOid, color, passing, onGoTo, children }: CommitPageProps) {
+export function CommitPage({ repositoryId, commit, refs, head, headOid, ink, passing, onGoTo, children }: CommitPageProps) {
   const details = useCommitDetails(repositoryId, commit.oid, useRested(passing));
   const { summary, description } = details.data === undefined ? { summary: commit.summary, description: "" } : splitMessage(details.data.message);
   const detachedHere: boolean = head?.kind === "detached" && head.oid === commit.oid;
@@ -53,7 +54,7 @@ export function CommitPage({ repositoryId, commit, refs, head, headOid, color, p
           <div className="flex min-h-7 flex-wrap items-center gap-x-4 gap-y-1 text-fg-muted">
             {(refs.length > 0 || detachedHere) && (
               <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <RefNames refs={refs} head={head} detachedHead={detachedHere} color={color} max={12} wraps />
+                <RefNames refs={refs} head={head} detachedHead={detachedHere} ink={ink} max={12} wraps />
               </span>
             )}
             <span data-selectable title={`${commit.authorName} <${commit.authorEmail}>`}>

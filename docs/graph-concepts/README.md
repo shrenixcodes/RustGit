@@ -1,9 +1,27 @@
 # Pixel art for the history graph
 
-These seven mockups explore an optional theme. They use the same two synthetic
+These mockups explore an optional theme. They use the same two synthetic
 histories, laid out by [RustGit](../../apps/desktop/src/features/history/graphLayout.ts).
 Each image shows dark and light surfaces side by side. The desktop app still
 uses the [existing commit rings](../DESIGN.md#the-lines).
+
+## Orbital Atlas
+
+[![Orbital Atlas in dark and light themes, with three and twelve lanes](08-orbital-atlas.png)](08-orbital-atlas.png)
+
+This study combines the landscape from **05**, the fine paths and pointers
+from **04** and the floating platforms from **02**. Daylight keeps the
+original valley. At night a crescent moon and a field of stars sit above
+the lake. Both backgrounds stay inside the graph gutter.
+
+Ordinary commits use a single-color symbol. Branch tips get a floating
+platform or an orbital station. The orange pointer marks HEAD, a fork marks
+a merge and a square marks the root. The last four lanes show a radio dish,
+a rocket, a satellite and a ring station. At 12 px spacing the tips use
+separately drawn silhouettes so the paths stay visible between them.
+The wide scenes at the top are enlarged keys for the artwork.
+
+## Original directions
 
 | Concept | What to look for |
 | --- | --- |
